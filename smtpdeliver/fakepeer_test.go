@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"strings"
@@ -32,6 +33,15 @@ type fakePeer struct {
 	dropAfterDot bool
 	// dropOnDATA closes the connection on the DATA command, before 354.
 	dropOnDATA bool
+	// Hostile behaviours (T30): stallAfterDot never answers the DATA
+	// terminator; garbageAfterData follows the DATA reply with bytes that are
+	// not SMTP.
+	stallAfterDot    bool
+	garbageAfterData bool
+
+	// started runs the accept loop on first use, so configuration written by
+	// a test before delivering happens-before every read of it.
+	started sync.Once
 
 	mu         sync.Mutex
 	sessions   int
@@ -53,13 +63,16 @@ func newFakePeer(t *testing.T, ext ...string) *fakePeer {
 		t.Fatal(err)
 	}
 	p := &fakePeer{t: t, ln: ln, ext: ext, greeting: "220 fake.test ESMTP"}
-	go p.accept()
 	t.Cleanup(func() {
 		_ = ln.Close()
 		p.wg.Wait()
 	})
 	return p
 }
+
+// start begins accepting connections. The Dial hook calls it, after a test
+// has finished configuring the peer.
+func (p *fakePeer) start() { p.started.Do(func() { go p.accept() }) }
 
 func (p *fakePeer) accept() {
 	for {
@@ -191,6 +204,10 @@ func (p *fakePeer) serve(conn net.Conn) {
 			if p.dropAfterDot {
 				return
 			}
+			if p.stallAfterDot {
+				_, _ = io.Copy(io.Discard, r) // until the client gives up
+				return
+			}
 			reply := "250 2.0.0 queued as Q1"
 			if p.data != nil {
 				reply = p.data(body.String())
@@ -202,6 +219,9 @@ func (p *fakePeer) serve(conn net.Conn) {
 			}
 			from, rcpts = "", nil
 			write(reply)
+			if p.garbageAfterData {
+				write("\x00\xff not smtp \x7f")
+			}
 		case "RSET":
 			from, rcpts = "", nil
 			write("250 ok")
@@ -249,6 +269,7 @@ func (n *network) dial(ctx context.Context, req *DialRequest) (net.Conn, error) 
 	if p == nil {
 		return nil, fmt.Errorf("dial %s: connection refused", req.Address)
 	}
+	p.start()
 	return (&net.Dialer{}).DialContext(ctx, "tcp", p.ln.Addr().String())
 }
 
@@ -261,6 +282,7 @@ func (n *network) dialed() []netip.AddrPort {
 // TestFakePeer pins the shared peer's basic contract.
 func TestFakePeer(t *testing.T) {
 	p := newFakePeer(t, "PIPELINING", "SIZE 1000")
+	p.start()
 	conn, err := net.Dial("tcp", p.ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)

@@ -1,0 +1,144 @@
+package smtpdeliver
+
+// hardening_test.go — T30's adversarial fixtures: hostile DNS, policy and
+// SMTP behaviour that the per-task tests did not cover.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestHostileManyEqualPreferenceMX(t *testing.T) {
+	f := newFakeResolver(DNSSECInsecure)
+	mx := MXLookup{State: LookupFound, Security: DNSSECInsecure}
+	for i := range 1000 {
+		host := fmt.Sprintf("mx%d.example.com", i)
+		mx.Records = append(mx.Records, MX{Host: host, Preference: 10})
+		f.setIP(host, found("192.0.2.1"), nil)
+	}
+	f.setMX("example.com", mx, nil)
+	p := newTestPlanner(t, f, func(o *Options) { o.MaxAddresses = 3; o.Resolver = f.resolver() })
+	plan, failure, err := p.plan(context.Background(), "example.com")
+	if err != nil || failure != nil {
+		t.Fatal(failure, err)
+	}
+	if len(plan.steps) != 3 {
+		t.Errorf("plan has %d steps, want the cap of 3", len(plan.steps))
+	}
+	// One equal-preference group must be resolved whole for loop
+	// elimination; that is the bound with a single group.
+	ipQueries := 0
+	for _, q := range f.queried() {
+		if strings.HasPrefix(q, "IP ") {
+			ipQueries++
+		}
+	}
+	if ipQueries > 1000 {
+		t.Errorf("%d address lookups", ipQueries)
+	}
+
+	// With groups, lookups stop at the first group that meets the cap.
+	f2 := newFakeResolver(DNSSECInsecure)
+	mx2 := MXLookup{State: LookupFound, Security: DNSSECInsecure}
+	for i := range 500 {
+		host := fmt.Sprintf("h%d.example.com", i)
+		mx2.Records = append(mx2.Records, MX{Host: host, Preference: uint16(i)})
+		f2.setIP(host, found("192.0.2.1"), nil)
+	}
+	f2.setMX("example.com", mx2, nil)
+	p2 := newTestPlanner(t, f2, func(o *Options) { o.MaxAddresses = 3; o.Resolver = f2.resolver() })
+	if _, failure, err := p2.plan(context.Background(), "example.com"); err != nil || failure != nil {
+		t.Fatal(failure, err)
+	}
+	n := 0
+	for _, q := range f2.queried() {
+		if strings.HasPrefix(q, "IP ") {
+			n++
+		}
+	}
+	if n != 3 {
+		t.Errorf("%d address lookups for 500 MX hosts with a cap of 3, want 3", n)
+	}
+}
+
+func TestHostileDNSSECStateChangeBetweenLookups(t *testing.T) {
+	f := newFakeResolver(DNSSECSecure)
+	f.setMX("example.com", MXLookup{State: LookupFound, Records: []MX{{Host: "a.example.com", Preference: 10}, {Host: "b.example.com", Preference: 20}}, Security: DNSSECSecure}, nil)
+	bogus := found("192.0.2.1")
+	bogus.Security = DNSSECBogus
+	f.setIP("a.example.com", bogus, nil)
+	ok := found("192.0.2.2")
+	ok.Security = DNSSECSecure
+	f.setIP("b.example.com", ok, nil)
+	p := newTestPlanner(t, f, func(o *Options) { o.DANE = &DANEOptions{}; o.Resolver = f.resolver() })
+	plan, failure, err := p.plan(context.Background(), "example.com")
+	if err != nil || failure != nil {
+		t.Fatal(failure, err)
+	}
+	if got := describe(plan); strings.Join(got, ",") != "10:a.example.com:skip,20:b.example.com:192.0.2.2" {
+		t.Errorf("plan = %v; a bogus address answer skips only that MX (RFC 7672 §2.1.2)", got)
+	}
+}
+
+func TestHostileFinalReplyStall(t *testing.T) {
+	e := newEngine(t, nil)
+	p1, p2 := newFakePeer(t), newFakePeer(t)
+	p1.stallAfterDot = true
+	e.net.add("192.0.2.1", p1)
+	e.net.add("192.0.2.2", p2)
+	e.mx("example.com", 10, "mx1.example.com", "192.0.2.1", 20, "mx2.example.com", "192.0.2.2")
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	res, err := e.deliver(t, ctx, "a@example.com")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the caller's deadline", err)
+	}
+	if out := res.Destinations[0].Recipients[0]; out.Disposition != DispositionIndeterminate {
+		t.Errorf("outcome = %+v: after the terminator a stalled reply leaves the status unknown", out)
+	}
+	if p2.sessionCount() != 0 {
+		t.Error("an indeterminate recipient was offered to another MX")
+	}
+}
+
+func TestHostileGarbageAfterDataReply(t *testing.T) {
+	e := newEngine(t, nil)
+	p := newFakePeer(t)
+	p.garbageAfterData = true
+	e.net.add("192.0.2.1", p)
+	e.mx("example.com", 10, "mx.example.com", "192.0.2.1")
+	res, err := e.deliver(t, context.Background(), "a@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := res.Destinations[0].Recipients[0]; out.Disposition != DispositionDelivered {
+		t.Errorf("outcome = %+v: the 250 was authoritative; noise after it changes nothing", out)
+	}
+}
+
+func TestHostileGreetings(t *testing.T) {
+	for _, greeting := range []string{"554 5.3.2 no service", "421 4.3.2 going away", "not smtp at all"} {
+		t.Run(greeting, func(t *testing.T) {
+			e := newEngine(t, nil)
+			bad, good := newFakePeer(t), newFakePeer(t)
+			bad.greeting = greeting
+			e.net.add("192.0.2.1", bad)
+			e.net.add("192.0.2.2", good)
+			e.mx("example.com", 10, "mx1.example.com", "192.0.2.1", 20, "mx2.example.com", "192.0.2.2")
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			res, err := e.deliver(t, ctx, "a@example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			dr := res.Destinations[0]
+			if dispositions(dr) != "delivered" || dr.Attempts[0].Cause == nil {
+				t.Errorf("result = %+v; a broken greeting fails only that candidate", dr)
+			}
+		})
+	}
+}

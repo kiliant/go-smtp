@@ -126,13 +126,33 @@ func (p *routePlanner) plan(ctx context.Context, domain string) (routePlan, *rou
 		}
 	}
 
+	// Resolve one preference group at a time. Loop elimination needs a whole
+	// group resolved before any of it is used, and once the address cap is
+	// met no later group can contribute: a domain publishing hundreds of MX
+	// hosts then costs lookups only up to the cap.
 	var steps []routeStep
-	for _, host := range hosts {
-		hostSteps, err := p.resolveHost(ctx, domain, host)
-		if err != nil {
-			return routePlan{}, nil, err
+	addresses := 0
+	for start := 0; start < len(hosts); {
+		end := start + 1
+		for end < len(hosts) && hosts[end].pref == hosts[start].pref {
+			end++
 		}
-		steps = append(steps, hostSteps...)
+		for _, host := range hosts[start:end] {
+			hostSteps, err := p.resolveHost(ctx, domain, host)
+			if err != nil {
+				return routePlan{}, nil, err
+			}
+			for _, s := range hostSteps {
+				if !s.skipped() {
+					addresses++
+				}
+			}
+			steps = append(steps, hostSteps...)
+		}
+		start = end
+		if p.d.maxAddresses > 0 && addresses >= p.d.maxAddresses {
+			break
+		}
 	}
 
 	if pref, local := p.localAddressPreference(steps); local {

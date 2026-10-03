@@ -28,7 +28,7 @@ type testPKI struct {
 	serial            int64
 }
 
-func newTestPKI(t *testing.T) *testPKI {
+func newTestPKI(t testing.TB) *testPKI {
 	t.Helper()
 	p := &testPKI{}
 	p.rootKey = mustKey(t)
@@ -40,7 +40,7 @@ func newTestPKI(t *testing.T) *testPKI {
 	return p
 }
 
-func mustKey(t *testing.T) *ecdsa.PrivateKey {
+func mustKey(t testing.TB) *ecdsa.PrivateKey {
 	t.Helper()
 	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -49,7 +49,7 @@ func mustKey(t *testing.T) *ecdsa.PrivateKey {
 	return k
 }
 
-func (p *testPKI) issue(t *testing.T, tmpl, parent *x509.Certificate, parentKey *ecdsa.PrivateKey, pub *ecdsa.PublicKey, selfKey *ecdsa.PrivateKey) *x509.Certificate {
+func (p *testPKI) issue(t testing.TB, tmpl, parent *x509.Certificate, parentKey *ecdsa.PrivateKey, pub *ecdsa.PublicKey, selfKey *ecdsa.PrivateKey) *x509.Certificate {
 	t.Helper()
 	p.serial++
 	tmpl.SerialNumber = big.NewInt(p.serial)
@@ -80,7 +80,7 @@ type leafCert struct {
 	chain []*x509.Certificate
 }
 
-func (p *testPKI) leaf(t *testing.T, cn string, dnsNames []string, expired bool) leafCert {
+func (p *testPKI) leaf(t testing.TB, cn string, dnsNames []string, expired bool) leafCert {
 	t.Helper()
 	key := mustKey(t)
 	tmpl := &x509.Certificate{Subject: pkix.Name{CommonName: cn}, DNSNames: dnsNames, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
@@ -93,7 +93,7 @@ func (p *testPKI) leaf(t *testing.T, cn string, dnsNames []string, expired bool)
 }
 
 // selfSigned is a certificate no Web PKI root vouches for.
-func selfSigned(t *testing.T, name string) leafCert {
+func selfSigned(t testing.TB, name string) leafCert {
 	t.Helper()
 	p := &testPKI{}
 	key := mustKey(t)
