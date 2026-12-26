@@ -24,7 +24,7 @@ func (d *Deliverer) RefreshPolicy(ctx context.Context, domain string, opts *Refr
 	if err != nil {
 		return PolicyResult{}, err
 	}
-	if err := ctx.Err(); err != nil {
+	if err := contextEnded(ctx); err != nil {
 		return PolicyResult{}, err
 	}
 	decision, err := d.mtasts.evaluate(ctx, normalized, true)

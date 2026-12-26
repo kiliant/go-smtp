@@ -281,3 +281,49 @@ func TestStandardResolverHonoursContext(t *testing.T) {
 		t.Errorf("TXT with a cancelled context = %+v, %v; want context.Canceled", got, err)
 	}
 }
+
+// noDeadlineConn delivers data whatever deadline is set on it.
+type noDeadlineConn struct{ net.Conn }
+
+func (noDeadlineConn) SetDeadline(time.Time) error { return nil }
+
+// TestStandardResolverDeadlineBeforeTimer: an answer that arrives after the
+// caller's deadline is an error even while the context's timer has not fired.
+// The Go resolver returns the addresses of one family without an error when
+// only the other family's query timed out.
+func TestStandardResolverDeadlineBeforeTimer(t *testing.T) {
+	r, stub := newStubResolver(t, map[string]stubAnswer{
+		"MX example.com.":  {rrs: []stubRR{mxRR(10, "mx.example.com.")}},
+		"A example.com.":   {rrs: []stubRR{addrRR("192.0.2.1")}},
+		"TXT example.com.": {rrs: []stubRR{txtRR("v=STSv1; id=1")}},
+	})
+	r.Dial = func(context.Context, string, string) (net.Conn, error) {
+		client, server := net.Pipe()
+		go stub.serve(server)
+		return noDeadlineConn{client}, nil
+	}
+	std := standardResolver(r)
+	lookups := map[string]func(context.Context) (LookupState, error){
+		"MX": func(ctx context.Context) (LookupState, error) {
+			got, err := std.LookupMX(ctx, &LookupMXRequest{Name: "example.com"})
+			return got.State, err
+		},
+		"IP": func(ctx context.Context) (LookupState, error) {
+			got, err := std.LookupIP(ctx, &LookupIPRequest{Name: "example.com"})
+			return got.State, err
+		},
+		"TXT": func(ctx context.Context) (LookupState, error) {
+			got, err := std.LookupTXT(ctx, &LookupTXTRequest{Name: "example.com"})
+			return got.State, err
+		},
+	}
+	for name, lookup := range lookups {
+		if state, err := lookup(context.Background()); err != nil || state != LookupFound {
+			t.Fatalf("%s without a deadline = %q, %v", name, state, err)
+		}
+		past := lateTimerContext{context.Background(), time.Now().Add(-time.Second)}
+		if state, err := lookup(past); !errors.Is(err, context.DeadlineExceeded) || state != "" {
+			t.Errorf("%s after the deadline = %q, %v; want context.DeadlineExceeded", name, state, err)
+		}
+	}
+}
