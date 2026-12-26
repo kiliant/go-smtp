@@ -133,8 +133,10 @@ func (o *destinationOutcomes) stopPending(cause error) {
 // than every MX accepts. Either verdict needs every
 // failure to be of that kind: one candidate that failed for an unrelated
 // reason (a refused connection, a 4yz, a network error) or that met the
-// REQUIRETLS requirements leaves the ordinary temporary outcome.
+// REQUIRETLS requirements leaves the ordinary temporary outcome. So does an MX
+// that MaxAddresses left untried: it might have taken the message.
 type exhaustionTally struct {
+	untried          bool
 	requireTLS       bool
 	metRequireTLS    bool
 	tlsRequirement   int
@@ -161,7 +163,7 @@ func (t *exhaustionTally) add(kind failureKind, out *attemptOutcome) {
 }
 
 func (t exhaustionTally) verdict() (bool, smtp.EnhancedCode, error) {
-	if t.other > 0 {
+	if t.untried || t.other > 0 {
 		return false, statusNone, nil
 	}
 	if t.requireTLS && !t.metRequireTLS && t.capability == 0 && t.tlsRequirement+t.notAdvertised > 0 {

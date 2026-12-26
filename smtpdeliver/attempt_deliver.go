@@ -30,7 +30,8 @@ func contextEnded(ctx context.Context) error {
 // An invalid request returns an empty Result and an error before any DNS or
 // wire I/O. Context cancellation or a MessageSource failure returns the
 // partial Result together with that error, with untouched recipients marked
-// DispositionNotAttempted.
+// DispositionNotAttempted. A context that ends after every recipient was
+// decided is not an error.
 func (d *Deliverer) Deliver(ctx context.Context, request *Request, opts *DeliverOptions) (Result, error) {
 	_ = opts
 	dests, err := d.validateRequest(request)
@@ -105,11 +106,14 @@ func (d *Deliverer) deliverDestination(ctx context.Context, request *Request, de
 		// because the MX RRset itself is not secure (RFC 7672 §2.2.1).
 		o.result.Policies = append(o.result.Policies, PolicyResult{Kind: PolicyDANE, Mode: string(d.daneMode), Source: PolicySourceDNS, Applied: true, Cause: errDANEInsecureMX})
 	}
-	tally := exhaustionTally{requireTLS: wantsRequireTLS(request.MailOptions)}
+	tally := exhaustionTally{requireTLS: wantsRequireTLS(request.MailOptions), untried: plan.capped}
 	for _, step := range plan.steps {
 		pending := o.pending()
 		if len(pending) == 0 {
 			break
+		}
+		if err := contextEnded(ctx); err != nil {
+			return stop(err)
 		}
 		if step.skipped() {
 			o.result.Attempts = append(o.result.Attempts, resolveAttempt(step, step.skip, nil))

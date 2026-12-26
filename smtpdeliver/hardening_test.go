@@ -7,11 +7,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	smtp "github.com/kiliant/go-smtp"
 )
 
 func TestHostileManyEqualPreferenceMX(t *testing.T) {
@@ -328,4 +332,198 @@ func TestRecipientDecidedTwicePanics(t *testing.T) {
 		}
 	}()
 	o.finish(0, DispositionTemporary, nil, statusNone, nil, 0)
+}
+
+// TestCapNeverProvesNoMXCanTakeIt: "no MX host can take the message" is a
+// permanent verdict about every MX, so it must not be drawn while
+// MaxAddresses left one untried.
+func TestCapNeverProvesNoMXCanTakeIt(t *testing.T) {
+	deliver := func(e *engine, opts *smtp.MailOptions) RecipientOutcome {
+		res, err := e.d.Deliver(context.Background(), &Request{
+			EnvelopeFrom: "sender@sender.test",
+			Message:      e.source(testBody),
+			MailOptions:  opts,
+			Destinations: oneDestination("example.com", "a@example.com"),
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Destinations[0].Recipients[0]
+	}
+	eightBit := &smtp.MailOptions{Transport: &smtp.TransportOptions{Body: smtp.BodyType8BitMIME}}
+	requireTLS := &smtp.MailOptions{Delivery: &smtp.DeliveryOptions{RequireTLS: true}}
+	cases := []struct {
+		name  string
+		limit int
+		opts  *smtp.MailOptions
+		setup func(*engine)
+		want  Disposition
+	}{
+		{"no cap: every MX was asked", 0, eightBit, nil, DispositionPermanent},
+		{"cap equal to the number of addresses", 3, eightBit, nil, DispositionPermanent},
+		{"an MX was not tried", 2, eightBit, nil, DispositionTemporary},
+		{"an MX was not tried, REQUIRETLS", 2, requireTLS, nil, DispositionTemporary},
+		{"no cap, REQUIRETLS", 0, requireTLS, nil, DispositionPermanent},
+		{"the untried MX has a failing address lookup", 2, eightBit, func(e *engine) {
+			e.dns.setIP("mx3.example.com", IPLookup{}, errors.New("SERVFAIL"))
+		}, DispositionTemporary},
+		{"an address of a tried MX was not tried", 3, eightBit, func(e *engine) {
+			e.dns.setIP("mx3.example.com", found("192.0.2.3", "192.0.2.4"), nil)
+		}, DispositionTemporary},
+		{"the rest was removed by loop elimination, not by the cap", 2, eightBit, func(e *engine) {
+			e.dns.setIP("mx2.example.com", found("198.51.100.25"), nil) // this sender
+		}, DispositionPermanent},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEngine(t, func(o *Options) {
+				o.MaxAddresses = tc.limit
+				o.DisableLoopElimination = false
+				o.LocalNames = []string{"sender.test"}
+				o.LocalAddresses = addrs("198.51.100.25")
+			})
+			for i := 1; i <= 4; i++ {
+				e.net.add(fmt.Sprintf("192.0.2.%d", i), newFakePeer(t))
+			}
+			e.mx("example.com", 10, "mx1.example.com", "192.0.2.1", 20, "mx2.example.com", "192.0.2.2", 30, "mx3.example.com", "192.0.2.3")
+			if tc.setup != nil {
+				tc.setup(e)
+			}
+			if out := deliver(e, tc.opts); out.Disposition != tc.want {
+				t.Errorf("outcome = %+v, want %s", out, tc.want)
+			}
+		})
+	}
+}
+
+// movableDeadline is a context whose deadline a test moves into the past; its
+// own timer never fires.
+type movableDeadline struct {
+	context.Context
+	past *atomic.Bool
+}
+
+func newMovableDeadline() movableDeadline {
+	return movableDeadline{context.Background(), new(atomic.Bool)}
+}
+
+func (c movableDeadline) Deadline() (time.Time, bool) {
+	if c.past.Load() {
+		return time.Now().Add(-time.Second), true
+	}
+	return time.Now().Add(time.Minute), true
+}
+
+type closeFunc struct {
+	io.Reader
+	onClose func()
+}
+
+func (c closeFunc) Close() error { c.onClose(); return nil }
+
+// TestDeadlineAfterTheReply: a reply that arrived in time decides its
+// recipients. The deadline passing right after it is a call error only when
+// it kept a recipient from the next MX host.
+func TestDeadlineAfterTheReply(t *testing.T) {
+	cases := []struct {
+		name, mail, final string
+		mxs               int
+		want              Disposition
+		callErr           bool
+	}{
+		{"accepted", "", "250 2.0.0 ok", 2, DispositionDelivered, false},
+		{"refused for good", "", "550 5.7.1 no", 2, DispositionPermanent, false},
+		{"refused for now, no other MX", "", "451 4.3.0 later", 1, DispositionTemporary, false},
+		{"refused for now, another MX left", "", "451 4.3.0 later", 2, DispositionTemporary, true},
+		{"MAIL refused, no other MX", "451 4.3.0 later", "", 1, DispositionTemporary, false},
+		{"MAIL refused, another MX left", "451 4.3.0 later", "", 2, DispositionTemporary, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := newMovableDeadline()
+			e := newEngine(t, nil)
+			p1, p2 := newFakePeer(t), newFakePeer(t)
+			if tc.mail != "" {
+				p1.mail = func(string) string { ctx.past.Store(true); return tc.mail }
+			}
+			p1.data = func(string) string { return tc.final }
+			e.net.add("192.0.2.1", p1)
+			e.net.add("192.0.2.2", p2)
+			hosts := []any{10, "mx1.example.com", "192.0.2.1", 20, "mx2.example.com", "192.0.2.2"}
+			e.mx("example.com", hosts[:3*tc.mxs]...)
+			res, err := e.d.Deliver(ctx, &Request{
+				EnvelopeFrom: "sender@sender.test",
+				Message: MessageSource{Open: func(context.Context, *OpenMessageOptions) (io.ReadCloser, error) {
+					return closeFunc{strings.NewReader(testBody), func() { ctx.past.Store(true) }}, nil
+				}},
+				Destinations: oneDestination("example.com", "a@example.com"),
+			}, nil)
+			if tc.callErr != errors.Is(err, context.DeadlineExceeded) || (err != nil) != tc.callErr {
+				t.Errorf("err = %v, want the deadline: %v", err, tc.callErr)
+			}
+			out := res.Destinations[0].Recipients[0]
+			if out.Disposition != tc.want || out.Reply == nil {
+				t.Errorf("outcome = %+v, want %s with the server's reply", out, tc.want)
+			}
+			if n := len(res.Destinations[0].Attempts); n != 1 || p2.sessionCount() != 0 {
+				t.Errorf("%d attempts, %d sessions on the second MX; want one attempt", n, p2.sessionCount())
+			}
+		})
+	}
+}
+
+// TestDeadlineBeforeALocalRefusal: when the deadline passes before a RCPT the
+// client refuses to send, the call ended; the recipient did not fail here.
+func TestDeadlineBeforeALocalRefusal(t *testing.T) {
+	ctx := newMovableDeadline()
+	e := newEngine(t, nil)
+	p := newFakePeer(t)
+	p.mail = func(string) string { ctx.past.Store(true); return "250 ok" }
+	e.net.add("192.0.2.1", p)
+	e.mx("example.com", 10, "mx1.example.com", "192.0.2.1")
+	res, err := e.d.Deliver(ctx, &Request{
+		EnvelopeFrom: "sender@sender.test",
+		Message:      e.source(testBody),
+		// The peer does not advertise X-NEW, so the client refuses the RCPT.
+		Destinations: []Destination{{Domain: "example.com", Recipients: []Recipient{{Address: "a@example.com", Options: &smtp.RcptOptions{Extra: []smtp.Param{{Keyword: "X-NEW", Value: "1"}}}}}}},
+	}, nil)
+	if !errors.Is(err, context.DeadlineExceeded) || dispositions(res.Destinations[0]) != "not-attempted" {
+		t.Errorf("err = %v, disposition %s; want the deadline and not-attempted", err, dispositions(res.Destinations[0]))
+	}
+}
+
+// TestDateTimeRule: only RFC 3339 §5.6 date-times that stay valid in UTC.
+// time.Parse accepts more, and validation cannot be tightened after release.
+func TestDateTimeRule(t *testing.T) {
+	for s, want := range map[string]bool{
+		"2027-01-01T00:00:00Z":          true,
+		"2027-01-01T00:00:00.25Z":       true,
+		"2027-01-01T00:00:00+23:59":     true,
+		"2027-01-01T00:00:00.123-05:30": true,
+		"2027-01-01T0:00:00Z":           false,
+		"2027-01-01T0:00:00.123Z":       false,
+		"2027-01-01T00:00:00,25Z":       false,
+		"2027-01-01T00:00:00+24:00":     false,
+		"2027-01-01T00:00:00+05:60":     false,
+		"2027-01-01T00:00:00":           false,
+		"2027-01-01 00:00:00Z":          false,
+		"9999-12-31T23:59:59Z":          true,
+		"9999-12-31T23:59:59-00:01":     false, // year 10000 in UTC
+		"0000-01-01T00:00:00+00:01":     false, // year -1 in UTC
+		"":                              false,
+	} {
+		if got := isDateTime(s); got != want {
+			t.Errorf("isDateTime(%q) = %v, want %v", s, got, want)
+		}
+	}
+}
+
+// TestSubmitterLiteralWithQuote: found by FuzzRequestRules. smtpclient
+// refuses such a mailbox at every MX.
+func TestSubmitterLiteralWithQuote(t *testing.T) {
+	for s, want := range map[string]bool{`a@[x:0"]`: false, "a@[x:0]": true} {
+		if got := isMailbox(s); got != want {
+			t.Errorf("isMailbox(%q) = %v, want %v", s, got, want)
+		}
+	}
 }

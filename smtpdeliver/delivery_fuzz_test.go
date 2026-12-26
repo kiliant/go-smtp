@@ -570,10 +570,17 @@ func FuzzRequestRules(f *testing.F) {
 		if _, err := d.validateRequest(req); err != nil {
 			return
 		}
+		const latest = "9999-12-31T23:59:59Z"
+		if dl := req.MailOptions.Delivery; dl != nil && dl.FutureRelease != nil && dl.FutureRelease.HoldUntil != "" {
+			limit, _ := time.Parse(time.RFC3339, latest)
+			if until, err := time.Parse(time.RFC3339, dl.FutureRelease.HoldUntil); err == nil && until.After(limit) {
+				return // past what the peer offers: a server limit, not a rule
+			}
+		}
 
 		peer := &fakePeer{greeting: "220 peer.test", ext: []string{
 			"PIPELINING", "8BITMIME", "SMTPUTF8", "SIZE", "CHUNKING", "BINARYMIME", "DSN", "RRVS", "DELIVERBY",
-			"FUTURERELEASE 999999999 2099-01-01T00:00:00Z", "MT-PRIORITY", "NO-SOLICITING", "MTRK", "SUBMITTER", "AUTH PLAIN", "X-NEW",
+			"FUTURERELEASE 999999999 " + latest, "MT-PRIORITY", "NO-SOLICITING", "MTRK", "SUBMITTER", "AUTH PLAIN", "X-NEW",
 		}}
 		client, server := net.Pipe()
 		served := make(chan struct{})

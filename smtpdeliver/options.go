@@ -77,7 +77,9 @@ type Options struct {
 	// MaxAddresses caps the addresses tried for one destination across all its
 	// MX hosts. Zero means no cap: RFC 5321 §5.1 has a client try every
 	// relevant address. A cap of one forgoes failover and is rejected unless
-	// AllowSingleAddress is set.
+	// AllowSingleAddress is set. While the cap leaves an address untried, a
+	// message that no tried MX host could take fails temporarily, because the
+	// untried one might take it.
 	MaxAddresses int
 	// AllowSingleAddress accepts MaxAddresses == 1, explicitly choosing the
 	// RFC 5321 §5.1 trade-off of a single attempt per destination.
