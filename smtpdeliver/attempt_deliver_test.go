@@ -1525,3 +1525,118 @@ func TestReview2ReservedAndOversizeRequests(t *testing.T) {
 		})
 	}
 }
+
+// lateTimerContext has a deadline but never reports it through Err or Done:
+// the moment between a socket's deadline firing and the context's own timer.
+type lateTimerContext struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c lateTimerContext) Deadline() (time.Time, bool) { return c.deadline, true }
+
+// TestDeadlineSeenByTheNetworkFirst: whichever timer fires first, a passed
+// caller deadline ends the call with context.DeadlineExceeded, and nothing
+// that happened after it is taken for an answer.
+func TestDeadlineSeenByTheNetworkFirst(t *testing.T) {
+	const budget = 150 * time.Millisecond
+	// pastDeadline waits for the lookup's deadline, then fails the way a DNS
+	// client does whose socket timed out.
+	pastDeadline := func(ctx context.Context) error {
+		deadline, _ := ctx.Deadline()
+		time.Sleep(time.Until(deadline))
+		return &net.DNSError{Err: "i/o timeout", IsTimeout: true, IsTemporary: true}
+	}
+	// stall answers long after the caller's deadline.
+	stall := func(string) string { time.Sleep(4 * budget); return "250 too late" }
+	secure := func(e *engine) {
+		e.dns.setMX("example.com", MXLookup{State: LookupFound, Security: DNSSECSecure, Records: []MX{{Host: "mx1.example.com", Preference: 10}, {Host: "mx2.example.com", Preference: 20}}}, nil)
+		for i, name := range []string{"mx1.example.com", "mx2.example.com"} {
+			ip := found(fmt.Sprintf("192.0.2.%d", i+1))
+			ip.Security = DNSSECSecure
+			e.dns.setIP(name, ip, nil)
+		}
+	}
+	cases := []struct {
+		name    string
+		options func(*Options)
+		peer    func(*fakePeer)
+		setup   func(*engine)
+		want    Disposition
+	}{
+		{"MX lookup", func(o *Options) {
+			o.Resolver.LookupMX = func(ctx context.Context, _ *LookupMXRequest) (MXLookup, error) { return MXLookup{}, pastDeadline(ctx) }
+		}, nil, nil, DispositionNotAttempted},
+		{"address lookup", func(o *Options) {
+			o.Resolver.LookupIP = func(ctx context.Context, _ *LookupIPRequest) (IPLookup, error) { return IPLookup{}, pastDeadline(ctx) }
+		}, nil, nil, DispositionNotAttempted},
+		{"MTA-STS TXT lookup", func(o *Options) {
+			o.MTASTS = &MTASTSOptions{Cache: NewMemoryPolicyCache(nil)}
+			o.Resolver.LookupTXT = func(ctx context.Context, _ *LookupTXTRequest) (TXTLookup, error) {
+				return TXTLookup{}, pastDeadline(ctx)
+			}
+		}, nil, nil, DispositionNotAttempted},
+		{"policy cache", func(o *Options) {
+			cache := NewMemoryPolicyCache(nil)
+			cache.Load = func(ctx context.Context, _ *PolicyCacheLoadRequest) (PolicyCacheEntry, bool, error) {
+				return PolicyCacheEntry{}, false, pastDeadline(ctx)
+			}
+			o.MTASTS = &MTASTSOptions{Cache: cache}
+		}, nil, nil, DispositionNotAttempted},
+		{"TLSA lookup", func(o *Options) {
+			o.DANE = &DANEOptions{}
+			o.Resolver.LookupTLSA = func(ctx context.Context, _ *LookupTLSARequest) (TLSALookup, error) {
+				return TLSALookup{}, pastDeadline(ctx)
+			}
+		}, nil, secure, DispositionNotAttempted},
+		{"MAIL reply", nil, func(p *fakePeer) { p.mail = stall }, nil, DispositionNotAttempted},
+		{"final reply", nil, func(p *fakePeer) { p.data = stall }, nil, DispositionIndeterminate},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEngine(t, tc.options)
+			p1, p2 := newFakePeer(t), newFakePeer(t)
+			if tc.peer != nil {
+				tc.peer(p1)
+			}
+			e.net.add("192.0.2.1", p1)
+			e.net.add("192.0.2.2", p2)
+			e.mx("example.com", 10, "mx1.example.com", "192.0.2.1", 20, "mx2.example.com", "192.0.2.2")
+			if tc.setup != nil {
+				tc.setup(e)
+			}
+			ctx := lateTimerContext{context.Background(), time.Now().Add(budget)}
+			res, err := e.deliver(t, ctx, "a@example.com")
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("err = %v, want the caller's deadline", err)
+			}
+			if got := res.Destinations[0].Recipients[0].Disposition; got != tc.want {
+				t.Errorf("disposition = %s, want %s", got, tc.want)
+			}
+			if n := p2.sessionCount(); n != 0 {
+				t.Errorf("%d sessions on the second MX after the deadline", n)
+			}
+		})
+	}
+	t.Run("message source", func(t *testing.T) {
+		e := newEngine(t, nil)
+		e.net.add("192.0.2.1", newFakePeer(t))
+		e.mx("example.com", 10, "mx1.example.com", "192.0.2.1")
+		ctx := lateTimerContext{context.Background(), time.Now().Add(budget)}
+		res, err := e.d.Deliver(ctx, &Request{
+			EnvelopeFrom: "sender@sender.test",
+			Message:      MessageSource{Open: func(ctx context.Context, _ *OpenMessageOptions) (io.ReadCloser, error) { return nil, pastDeadline(ctx) }},
+			Destinations: oneDestination("example.com", "a@example.com"),
+		}, nil)
+		if !errors.Is(err, context.DeadlineExceeded) || dispositions(res.Destinations[0]) != "not-attempted" {
+			t.Errorf("err = %v, disposition %s; want the caller's deadline and not-attempted", err, dispositions(res.Destinations[0]))
+		}
+	})
+	t.Run("before the call", func(t *testing.T) {
+		e := newEngine(t, nil)
+		_, err := e.deliver(t, lateTimerContext{context.Background(), time.Now().Add(-time.Second)}, "a@example.com")
+		if !errors.Is(err, context.DeadlineExceeded) || len(e.dns.queried()) != 0 {
+			t.Errorf("err = %v after %v, want the deadline before any lookup", err, e.dns.queried())
+		}
+	})
+}

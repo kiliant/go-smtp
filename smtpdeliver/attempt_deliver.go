@@ -3,7 +3,23 @@ package smtpdeliver
 import (
 	"context"
 	"errors"
+	"time"
 )
+
+// contextEnded reports why the caller's context ended, or nil. It also
+// reports a passed deadline whose timer has not fired yet: the network layer
+// arms the same deadline on its sockets, and that one can fire first. Reading
+// ctx.Err() alone would then take the end of the call for a failure of the
+// peer or the resolver.
+func contextEnded(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
 
 // Deliver makes one bounded delivery attempt of request to every destination
 // (RFC 5321 §5): it resolves MX hosts, applies MTA-STS (RFC 8461) and DANE
@@ -22,7 +38,7 @@ func (d *Deliverer) Deliver(ctx context.Context, request *Request, opts *Deliver
 		return Result{}, err
 	}
 	result := Result{Destinations: make([]DestinationResult, len(dests))}
-	if err := ctx.Err(); err != nil {
+	if err := contextEnded(ctx); err != nil {
 		for i, dest := range dests {
 			o := newDestinationOutcomes(dest.domain, dest.recipients)
 			o.finishAll(DispositionNotAttempted, statusNone, err)

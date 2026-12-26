@@ -64,7 +64,7 @@ type cachedPolicy struct {
 // caller's context ended.
 func (m *mtastsState) evaluate(ctx context.Context, domain string, force bool) (mtastsDecision, error) {
 	entry, ok, err := m.cache.Load(ctx, &PolicyCacheLoadRequest{Domain: domain})
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	if ctxErr := contextEnded(ctx); ctxErr != nil {
 		return mtastsDecision{}, ctxErr
 	}
 	if err != nil {
@@ -143,7 +143,7 @@ func (m *mtastsState) discover(ctx context.Context, domain string, now time.Time
 	answer, err := m.d.resolver.LookupTXT(lookupCtx, &LookupTXTRequest{Name: "_mta-sts." + domain})
 	cancel()
 	m.d.emit(Event{Kind: EventLookup, Domain: domain, Cause: err})
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	if ctxErr := contextEnded(ctx); ctxErr != nil {
 		return nil, nil, ctxErr
 	}
 	if err != nil {
@@ -165,7 +165,7 @@ func (m *mtastsState) discover(ctx context.Context, domain string, now time.Time
 		return nil, errFetchBackoff, nil
 	}
 	body, err := m.d.fetchPolicy(ctx, domain)
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	if ctxErr := contextEnded(ctx); ctxErr != nil {
 		return nil, nil, ctxErr
 	}
 	var policy MTASTSPolicy

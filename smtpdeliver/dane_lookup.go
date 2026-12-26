@@ -59,7 +59,7 @@ func (d *Deliverer) lookupDANE(ctx context.Context, domain string, step routeSte
 		lookupCtx, cancel := context.WithTimeout(ctx, d.timeouts.DNS)
 		answer, err := d.resolver.LookupTLSA(lookupCtx, &LookupTLSARequest{Name: fmt.Sprintf("_%d._tcp.%s", smtpPort, base)})
 		cancel()
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if ctxErr := contextEnded(ctx); ctxErr != nil {
 			return daneResult{}, ctxErr
 		}
 		if err == nil && answer.Security != DNSSECSecure && answer.Security != DNSSECInsecure {

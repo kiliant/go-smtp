@@ -26,7 +26,7 @@ func standardResolver(r *net.Resolver) Resolver {
 	return Resolver{
 		LookupMX: func(ctx context.Context, req *LookupMXRequest) (MXLookup, error) {
 			records, err := r.LookupMX(ctx, absolute(req.Name))
-			if ctxErr := ctx.Err(); ctxErr != nil {
+			if ctxErr := contextEnded(ctx); ctxErr != nil {
 				return MXLookup{}, ctxErr
 			}
 			if isNotFound(err) {
@@ -43,7 +43,7 @@ func standardResolver(r *net.Resolver) Resolver {
 		},
 		LookupIP: func(ctx context.Context, req *LookupIPRequest) (IPLookup, error) {
 			addrs, err := r.LookupNetIP(ctx, "ip", absolute(req.Name))
-			if ctxErr := ctx.Err(); ctxErr != nil {
+			if ctxErr := contextEnded(ctx); ctxErr != nil {
 				return IPLookup{}, ctxErr
 			}
 			if isNotFound(err) {
@@ -60,7 +60,7 @@ func standardResolver(r *net.Resolver) Resolver {
 		},
 		LookupTXT: func(ctx context.Context, req *LookupTXTRequest) (TXTLookup, error) {
 			records, err := r.LookupTXT(ctx, absolute(req.Name))
-			if ctxErr := ctx.Err(); ctxErr != nil {
+			if ctxErr := contextEnded(ctx); ctxErr != nil {
 				return TXTLookup{}, ctxErr
 			}
 			if isNotFound(err) {

@@ -125,7 +125,7 @@ func (d *Deliverer) runAttempt(ctx context.Context, in attemptInput) attemptOutc
 		if received == nil {
 			out.record.Cause = err
 		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if ctxErr := contextEnded(ctx); ctxErr != nil {
 			out.callErr = ctxErr
 		}
 		for _, i := range in.indices {
@@ -320,7 +320,7 @@ func sendRecipients(ctx context.Context, client *smtpclient.Client, batch []smtp
 // writing it. Every failure involving the peer is an *smtp.Error.
 func refusedLocally(ctx context.Context, err error) bool {
 	var smtpErr *smtp.Error
-	return ctx.Err() == nil && !errors.As(err, &smtpErr)
+	return contextEnded(ctx) == nil && !errors.As(err, &smtpErr)
 }
 
 // receivedReply returns the error in err's chain that carries a reply the
@@ -496,7 +496,7 @@ func (d *Deliverer) applyContentResult(ctx context.Context, out attemptOutcome, 
 			out.kind = failureOther
 		}
 	}
-	if ctxErr := ctx.Err(); ctxErr != nil && err != nil {
+	if ctxErr := contextEnded(ctx); ctxErr != nil && err != nil {
 		out.callErr = ctxErr
 	}
 	return out
@@ -540,7 +540,7 @@ func (d *Deliverer) notAttempted(ctx context.Context, out attemptOutcome, in att
 	out.record.Stage = StageContent
 	out.record.Cause = cause
 	out.callErr = cause
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	if ctxErr := contextEnded(ctx); ctxErr != nil {
 		out.callErr = ctxErr
 	}
 	for _, k := range accepted {
