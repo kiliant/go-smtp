@@ -80,6 +80,14 @@ func (p *pipeline) executeLocked(ctx context.Context, commands []queuedCommand) 
 	if err := validateGroup(commands); err != nil {
 		return nil, err
 	}
+	// Checked for the whole group before the first write. Refusing a later
+	// command after earlier ones were sent would leave their replies unread
+	// and the caller unable to tell which of them the server has seen.
+	for _, cmd := range commands {
+		if commandLength(cmd) > maxPipelineBytes {
+			return nil, fmt.Errorf("smtpclient: %s command exceeds pipeline byte bound of %d", cmd.verb, maxPipelineBytes)
+		}
+	}
 	if p.conn.closed() {
 		return nil, errors.New("smtpclient: connection is closed")
 	}
@@ -92,9 +100,6 @@ func (p *pipeline) executeLocked(ctx context.Context, commands []queuedCommand) 
 		for end < len(commands) && end-start < limit {
 			cmd := commands[end]
 			encoded := commandLength(cmd)
-			if encoded > maxPipelineBytes {
-				return nil, fmt.Errorf("smtpclient: %s command exceeds pipeline byte bound of %d", cmd.verb, maxPipelineBytes)
-			}
 			if end > start && bytes+encoded > maxPipelineBytes {
 				break
 			}

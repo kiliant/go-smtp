@@ -38,6 +38,36 @@ outcomes rather than repeating commit messages.
   rather than the bare context error. `errors.Is(err, context.Canceled)` still
   reports true.
 
+### Fixed
+
+- **A message accepted with a 2yz code other than 250 is a success.** Up to
+  v1.1.0 `Data` (DATA and BDAT) and `BURL` returned an error for, say, a final
+  251 or 252 in SMTP mode, although RFC 5321 §4.2.5 transfers responsibility
+  with any 2yz reply. A caller retrying after that error delivered the message
+  twice. They now return the results with the code the server sent, as LMTP
+  mode already did.
+- A final reply that is not 2yz, 4yz or 5yz, such as a second 354, now wraps
+  `ErrFinalStatusUnknown` and closes the connection. Before, SMTP mode reported
+  a plain failure and LMTP mode a result, and the session went on with its
+  replies out of step with its commands.
+- **A truncated source no longer commits half a message with BDAT.** With
+  `DataOptions.UseChunking`, a reader failing with `io.ErrUnexpectedEOF` was
+  taken for one that had ended, and what it had delivered so far was sent as
+  `BDAT … LAST`. `Data` now returns the error and sends no LAST chunk. DATA was
+  not affected.
+- **A retry after a failed BDAT transfer no longer appends to the failed one.**
+  When the reader failed after the first chunk, or the server refused a chunk,
+  calling `Data` again on the same transaction delivered the old chunks
+  followed by the new content. `Data`, `BURL` and `Rcpt` now fail locally until
+  `Reset`, as RFC 3030 §2 requires. The same holds after a refused non-LAST
+  `BURL` (RFC 4468 §3.2).
+- A mailbox containing a control character is refused before anything is sent,
+  and the connection stays usable. Before, it was found while writing, which
+  closed the connection.
+- `RcptBatch` refuses an over-long command before sending anything. Before, the
+  recipients ahead of it in the batch had already been sent, and their replies
+  were left unread.
+
 ## [1.1.0] - 2026-08-21
 
 This additive release supplies the shared vocabulary and internal

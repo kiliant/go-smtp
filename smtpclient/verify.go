@@ -72,7 +72,7 @@ func (c *Client) Help(ctx context.Context, topic string, opts *HelpOptions) (str
 	if topic != "" {
 		args = []string{topic}
 	}
-	reply, err := c.command(ctx, "HELP", args, c.conn.mailTimeout, stateGreeted, stateTLS, stateAuthenticated, stateTransaction)
+	reply, err := c.command(ctx, "HELP", args, c.conn.mailTimeout, stateGreeted, stateTLS, stateAuthenticated, stateTransaction, stateTransactionFailed)
 	if err != nil {
 		return "", err
 	}

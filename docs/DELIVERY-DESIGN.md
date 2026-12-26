@@ -666,8 +666,9 @@ final status was obtained. This rule covers at least:
 
 A failure while sending ordinary DATA content, a non-LAST BDAT chunk, or a
 non-LAST BURL does not carry this classification: none of those operations can
-complete the transaction. A received positive or negative final reply is
-authoritative and likewise does not carry it.
+complete the transaction. A received 2yz, 4yz or 5yz final reply is
+authoritative and likewise does not carry it; a final reply of any other class
+decides nothing and does.
 
 LMTP applies the same rule per recipient. After the DATA terminator, the client
 reads one final reply for each accepted recipient in RCPT order. If that stream

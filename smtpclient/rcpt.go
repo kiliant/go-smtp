@@ -61,6 +61,11 @@ func (c *Client) Rcpt(ctx context.Context, to string, opts *smtp.RcptOptions, se
 // RCPT commands before reading their replies; otherwise the same queue runs at
 // depth one. The returned result preserves input order and includes rejected
 // recipients. Only recipients with 250 or 251 replies are retained for Data.
+//
+// An error that is neither an *smtp.Error nor a context error was raised
+// before anything was written: a malformed address or parameter, a parameter
+// the server did not advertise, or a call out of sequence. No RCPT was sent,
+// and the caller may correct the batch and call again.
 func (c *Client) RcptBatch(ctx context.Context, recipients []Recipient, opts *RcptBatchOptions) (smtp.RcptResult, error) {
 	_ = opts
 	return c.rcptBatch(ctx, recipients)
