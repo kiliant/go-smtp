@@ -27,15 +27,23 @@ var reservedMailParams = map[string]string{
 	"REQUIRETLS": "MailOptions.Delivery.RequireTLS",
 }
 
-// singleParams are the parameters RFC 3461 §4.5 allows once per command.
-var singleParams = map[string]bool{"RET": true, "ENVID": true, "NOTIFY": true, "ORCPT": true}
+// singleParams are the parameters that Extra may carry only once: those with a
+// typed field, whose specifications give them one value (RFC 3461 §4.5 and RFC
+// 4865 §4.2 require a server to refuse a second). A parameter that gets a typed
+// field after the first release must not be added: a caller may already repeat
+// it in Extra.
+var singleParams = map[string]bool{
+	"AUTH": true, "RET": true, "ENVID": true, "BY": true, "HOLDFOR": true, "MT-PRIORITY": true,
+	"SOLICIT": true, "MTRK": true, "SUBMITTER": true, "CONPERM": true,
+	"NOTIFY": true, "ORCPT": true, "RRVS": true, "CONNEG": true,
+}
 
 // validateMailOptions rejects MAIL parameters no server could be sent, so
 // that a malformed request is a call error and not a temporary failure at
 // every MX host. The rules are those smtpclient applies before writing; the
 // two are held together by TestRequestRulesMatchClient. Where smtpclient would
-// send a value that servers must refuse, these rules are stricter: a 501 to
-// MAIL is final for every recipient (TestRequestRulesStricterThanClient).
+// send a value that every server must refuse, these rules are stricter: a 501
+// to MAIL is final for every recipient (TestRequestRulesStricterThanClient).
 func validateMailOptions(from string, opts *smtp.MailOptions) error {
 	if opts == nil {
 		return validateCommandText("EnvelopeFrom", from, nil)
@@ -54,6 +62,9 @@ func validateMailOptions(from string, opts *smtp.MailOptions) error {
 		if d.DSN != nil {
 			if !isParamValue(string(d.DSN.Return)) {
 				return fmt.Errorf("smtpdeliver: MailOptions.Delivery.DSN.Return %q is not a parameter value (RFC 5321 §4.1.2)", d.DSN.Return)
+			}
+			if !isPrintable(d.DSN.EnvelopeID) {
+				return fmt.Errorf("smtpdeliver: MailOptions.Delivery.DSN.EnvelopeID %q is not printable US-ASCII (RFC 3461 §4.4)", d.DSN.EnvelopeID)
 			}
 			texts = append(texts, string(d.DSN.Return), d.DSN.EnvelopeID)
 		}
@@ -106,6 +117,9 @@ func validateRcptOptions(where, address string, opts *smtp.RcptOptions) error {
 			if d.DSN.OriginalType != "" && !isAtomValue(d.DSN.OriginalType) {
 				return fmt.Errorf("smtpdeliver: %s.Options.Delivery.DSN.OriginalType %q is not an atom a parameter can carry (RFC 3461 §4.2)", where, d.DSN.OriginalType)
 			}
+			if !isPrintable(d.DSN.Original) {
+				return fmt.Errorf("smtpdeliver: %s.Options.Delivery.DSN.Original %q is not printable US-ASCII (RFC 3461 §4.2)", where, d.DSN.Original)
+			}
 			for _, n := range d.DSN.Notify {
 				texts = append(texts, string(n))
 			}
@@ -145,8 +159,7 @@ func typedMailParams(opts *smtp.MailOptions) []string {
 		add(d.DSN != nil && d.DSN.Return != "", "RET")
 		add(d.DSN != nil && d.DSN.EnvelopeID != "", "ENVID")
 		add(d.DeliverBy != nil, "BY")
-		// One hold-param, under either name (RFC 4865 §3).
-		add(d.FutureRelease != nil, "HOLDFOR", "HOLDUNTIL")
+		add(d.FutureRelease != nil, "HOLDFOR") // or HOLDUNTIL; see validateRepeats
 		add(d.MTPriority != "", "MT-PRIORITY")
 	}
 	if l := opts.Legacy; l != nil {
@@ -188,8 +201,11 @@ func validateRepeats(where string, typed []string, extra []smtp.Param) error {
 	}
 	for i, p := range extra {
 		keyword := strings.ToUpper(p.Keyword)
+		if keyword == "HOLDUNTIL" {
+			keyword = "HOLDFOR" // two names for one hold-param (RFC 4865 §3)
+		}
 		if set[keyword] {
-			return fmt.Errorf("smtpdeliver: %s[%d] repeats %s; the command would carry it twice", where, i, keyword)
+			return fmt.Errorf("smtpdeliver: %s[%d] sets %s a second time", where, i, p.Keyword)
 		}
 		set[keyword] = singleParams[keyword]
 	}
@@ -260,8 +276,8 @@ func validateFutureRelease(from string, f *smtp.FutureReleaseOptions) error {
 	if (f.HoldForSeconds == 0) == (f.HoldUntil == "") {
 		return errors.New("exactly one of HoldForSeconds and HoldUntil is required (RFC 4865)")
 	}
-	if f.HoldForSeconds < 0 {
-		return fmt.Errorf("negative HoldForSeconds %d", f.HoldForSeconds)
+	if f.HoldForSeconds < 0 || f.HoldForSeconds > 999999999 {
+		return fmt.Errorf("%d HoldForSeconds is outside 1..999999999 (RFC 4865 §3)", f.HoldForSeconds)
 	}
 	if f.HoldUntil != "" {
 		if !isDateTime(f.HoldUntil) {
@@ -289,13 +305,18 @@ func isDateTime(s string) bool {
 	return year >= 0 && year <= 9999
 }
 
+// validateMTPriority checks the syntax only. smtp.MTPriority documents that a
+// value outside today's range of -9 to 9 still goes to the wire.
 func validateMTPriority(p smtp.MTPriority) error {
 	if p == "" {
 		return nil
 	}
-	digit := strings.TrimPrefix(string(p), "-")
-	if len(digit) != 1 || digit[0] < '0' || digit[0] > '9' || p == "-0" {
-		return fmt.Errorf("%q is not a priority from -9 to 9 (RFC 6710)", p)
+	digits := strings.TrimPrefix(string(p), "-")
+	if digits == string(p) {
+		digits = strings.TrimPrefix(digits, "+")
+	}
+	if digits == "" || strings.Trim(digits, "0123456789") != "" {
+		return fmt.Errorf("%q is not a number (RFC 6710)", p)
 	}
 	return nil
 }
@@ -305,10 +326,11 @@ func validateMTPriority(p smtp.MTPriority) error {
 func validateLegacy(opts *smtp.MailOptions) error {
 	l := opts.Legacy
 	if l.Solicit != "" {
+		if len(l.Solicit) > 1000 {
+			return fmt.Errorf("a Solicit value of %d characters is longer than 1000 (RFC 3865)", len(l.Solicit))
+		}
 		for _, keyword := range strings.Split(l.Solicit, ",") {
-			if keyword == "" || strings.ContainsFunc(keyword, func(r rune) bool {
-				return r >= 0x80 || !isAlnum(byte(r)) && !strings.ContainsRune("!#$%&'*+-.^_`{|}~:", r)
-			}) {
+			if !isSolicitationKeyword(keyword) {
 				return fmt.Errorf("value %q of Solicit is not a list of solicitation keywords (RFC 3865)", l.Solicit)
 			}
 		}
@@ -333,6 +355,28 @@ func validateLegacy(opts *smtp.MailOptions) error {
 		return fmt.Errorf("value %q of Submitter is not a mailbox (RFC 4405)", l.Submitter)
 	}
 	return nil
+}
+
+// isSolicitationKeyword reports whether s is an RFC 3865 word: a letter, then
+// letters, digits and the characters ".", "-", "_" and ":".
+func isSolicitationKeyword(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; !isAlnum(c) && !strings.ContainsRune(".-_:", rune(c)) {
+			return false
+		}
+	}
+	return s != "" && isAlnum(s[0]) && s[0] > '9'
+}
+
+// isPrintable reports whether s is US-ASCII graphic characters and white space,
+// the only text RFC 3461 lets ENVID and ORCPT carry before xtext encoding.
+func isPrintable(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c < 0x20 || c > 0x7e) && c != '\t' {
+			return false
+		}
+	}
+	return true
 }
 
 // maxMailbox is the longest mailbox smtpclient parses, 4096 octets with the

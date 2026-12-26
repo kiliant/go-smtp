@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -531,6 +532,14 @@ var requestFields = []func(req *Request, v string){
 	func(req *Request, v string) {
 		req.Destinations[0].Recipients[0].Options.Delivery = &smtp.RecipientDeliveryOptions{RRVS: &smtp.RRVSOptions{Timestamp: "2026-01-01T00:00:00Z", Disposition: v}}
 	},
+	func(req *Request, v string) {
+		n, _ := strconv.ParseInt(v, 10, 64)
+		req.MailOptions.Delivery = &smtp.DeliveryOptions{FutureRelease: &smtp.FutureReleaseOptions{HoldForSeconds: n}}
+	},
+	func(req *Request, v string) {
+		n, _ := strconv.ParseInt(v, 10, 64)
+		req.MailOptions.Delivery = &smtp.DeliveryOptions{DeliverBy: &smtp.DeliverByOptions{Seconds: n, Mode: "N"}}
+	},
 }
 
 // FuzzRequestRules compares request validation with smtpclient. A value that
@@ -542,7 +551,7 @@ func FuzzRequestRules(f *testing.F) {
 	for i, v := range []string{
 		"a@example.com", `"a \" b"@example.com`, "ü@example.com", "ü@exämple.com", "<>", "8BITMIME", "FULL", "id=1+2", "R",
 		"2027-01-01T00:00:00Z", "-9", "net.example:ADV,org.example:X", "a@[IPv6:2001:db8::1]", "YWJj:60", "value", "x=y", "NEVER",
-		"rfc822", "o r", "2026-01-01T00:00:00Z", "C",
+		"rfc822", "o r", "2026-01-01T00:00:00Z", "C", "999999999", "-999999999",
 	} {
 		f.Add(uint8(i), v, uint16(0))
 	}

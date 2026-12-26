@@ -4,10 +4,13 @@ package smtpdeliver
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	smtp "github.com/kiliant/go-smtp"
 )
@@ -150,44 +153,74 @@ func TestExtraDoesNotRepeatTypedParameters(t *testing.T) {
 
 // TestExtraRepeats covers a parameter given twice in Extra itself.
 func TestExtraRepeats(t *testing.T) {
-	twice := func(a, b string) []smtp.Param {
-		return []smtp.Param{{Keyword: a, Value: "1"}, {Keyword: b, Value: "2"}}
-	}
-	for _, tc := range []struct {
-		a, b string
-		ok   bool
-	}{
-		{"RET", "ret", false},
-		{"ENVID", "ENVID", false},
-		{"NOTIFY", "Notify", false},
-		{"ORCPT", "ORCPT", false},
-		{"RET", "ENVID", true},
-		{"X-NEW", "X-NEW", true}, // only its specification could forbid that
-		{"RET", "RETX", true},
+	type pair struct{ a, b string }
+	refused := []pair{{"RET", "ret"}, {"HOLDFOR", "HOLDUNTIL"}, {"HOLDUNTIL", "holdfor"}}
+	for _, k := range []string{
+		"AUTH", "RET", "ENVID", "BY", "HOLDFOR", "HOLDUNTIL", "MT-PRIORITY", "SOLICIT", "MTRK", "SUBMITTER", "CONPERM",
+		"NOTIFY", "ORCPT", "RRVS", "CONNEG",
 	} {
-		mail := validateMailOptions("s@example.com", &smtp.MailOptions{Extra: twice(tc.a, tc.b)})
-		rcpt := validateRcptOptions("r", "a@example.com", &smtp.RcptOptions{Extra: twice(tc.a, tc.b)})
-		if (mail == nil) != tc.ok || (rcpt == nil) != tc.ok {
-			t.Errorf("%s and %s: MAIL %v, RCPT %v; want accepted %t", tc.a, tc.b, mail, rcpt, tc.ok)
+		refused = append(refused, pair{k, k})
+	}
+	accepted := []pair{{"RET", "ENVID"}, {"RET", "RETX"}, {"X-NEW", "X-NEW"}} // only its specification could forbid the last
+	for i, p := range append(refused, accepted...) {
+		extra := []smtp.Param{{Keyword: p.a, Value: "1"}, {Keyword: p.b, Value: "2"}}
+		mail := validateMailOptions("s@example.com", &smtp.MailOptions{Extra: extra})
+		rcpt := validateRcptOptions("r", "a@example.com", &smtp.RcptOptions{Extra: extra})
+		if ok := i >= len(refused); (mail == nil) != ok || (rcpt == nil) != ok {
+			t.Errorf("%s and %s: MAIL %v, RCPT %v; want accepted %t", p.a, p.b, mail, rcpt, ok)
 		}
 	}
 }
 
-// TestRequestRulesStricterThanClient lists values smtpclient would send
-// although every server must refuse them.
+// TestRequestRulesStricterThanClient lists values smtpclient sends, or refuses
+// only against the server's advertised limit, although no server can take them.
 func TestRequestRulesStricterThanClient(t *testing.T) {
-	for value, ok := range map[smtp.MTPriority]bool{
-		"0": true, "9": true, "-9": true, "": true,
-		"10": false, "999": false, "-10": false, "+3": false, "-0": false, "03": false, "-": false, "a": false, "--1": false,
-	} {
-		err := validateMailOptions("s@example.com", &smtp.MailOptions{Delivery: &smtp.DeliveryOptions{MTPriority: value}})
+	mail := func(d smtp.DeliveryOptions, l smtp.LegacyOptions) error {
+		return validateMailOptions("s@example.com", &smtp.MailOptions{Delivery: &d, Legacy: &l})
+	}
+	check := func(field string, value any, err error, ok bool) {
+		t.Helper()
 		if (err == nil) != ok {
-			t.Errorf("MTPriority %q: %v, want accepted %t", value, err, ok)
+			t.Errorf("%s %.40q: %v, want accepted %t", field, fmt.Sprint(value), err, ok)
 		}
 	}
-	// Extra stays open for a value a later specification may define.
-	if err := validateMailOptions("s@example.com", &smtp.MailOptions{Extra: []smtp.Param{{Keyword: "MT-PRIORITY", Value: "12"}}}); err != nil {
-		t.Errorf("Extra: %v", err)
+	for value, ok := range map[string]bool{
+		"": true, "id=1+2": true, "with space\tand tab": true, "~": true,
+		"a\r\nb": false, "\x7f": false, "\x00": false, "ü": false, "\x1f": false,
+	} {
+		check("ENVID", value, mail(smtp.DeliveryOptions{DSN: &smtp.DSNMailOptions{EnvelopeID: value}}, smtp.LegacyOptions{}), ok)
+		if value != "" {
+			check("ORCPT", value, validateRcptOptions("r", "a@example.com", &smtp.RcptOptions{Delivery: &smtp.RecipientDeliveryOptions{
+				DSN: &smtp.DSNRcptOptions{OriginalType: "rfc822", Original: value},
+			}}), ok)
+		}
+	}
+	for value, ok := range map[int64]bool{1: true, 999999999: true, 1000000000: false, -1: false} {
+		check("HOLDFOR", value, mail(smtp.DeliveryOptions{FutureRelease: &smtp.FutureReleaseOptions{HoldForSeconds: value}}, smtp.LegacyOptions{}), ok)
+	}
+	for value, ok := range map[string]bool{
+		"a": true, "net.example:ADV": true, "Z-1_2:3.4,b": true, strings.Repeat("a", 1000): true,
+		"1a": false, "!!": false, ".a": false, "a+b": false, "a,": false, "ü": false, strings.Repeat("a", 1001): false,
+	} {
+		check("SOLICIT", value, mail(smtp.DeliveryOptions{}, smtp.LegacyOptions{Solicit: value}), ok)
+	}
+	// Not stricter: smtp.MTPriority promises that a value outside today's range
+	// still goes to the wire.
+	for value, ok := range map[string]bool{"9": true, "-9": true, "15": true, "+3": true, "-": false, "a": false} {
+		check("MT-PRIORITY", value, mail(smtp.DeliveryOptions{MTPriority: smtp.MTPriority(value)}, smtp.LegacyOptions{}), ok)
+	}
+}
+
+// TestSourceReaderHidesNothing pins what the reader promises any client, also
+// one that fills its chunks with io.ReadFull.
+func TestSourceReaderHidesNothing(t *testing.T) {
+	r := &sourceReader{r: iotest.DataErrReader(strings.NewReader("12345678"))}
+	if n, err := r.Read(make([]byte, 8)); n != 8 || err != nil {
+		t.Errorf("Read = %d, %v; the end must not come with the last bytes", n, err)
+	}
+	r = &sourceReader{r: iotest.ErrReader(io.ErrUnexpectedEOF)}
+	if _, err := r.Read(make([]byte, 8)); err == io.ErrUnexpectedEOF || !errors.Is(err, io.ErrUnexpectedEOF) || !errors.Is(err, errMessageSource) {
+		t.Errorf("Read = %v; want the cause wrapped, since io.ReadFull reports a short last chunk with the bare error", err)
 	}
 }
 

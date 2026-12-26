@@ -33,8 +33,9 @@ type Request struct {
 	// advertised when the server lists an EHLO keyword of the same name.
 	//
 	// Extra must not set SIZE, BODY, SMTPUTF8 or REQUIRETLS. These decide
-	// which servers may receive the message, so they have typed fields. Nor
-	// may it repeat a parameter that a typed field already sets.
+	// which servers may receive the message, so they have typed fields. Any
+	// other parameter with a typed field may appear once, set there or in
+	// Extra.
 	//
 	// Delivery.RequireTLS (RFC 8689) needs a way to authenticate the MX host:
 	// Options.MTASTS, or a Resolver.LookupMX that validates DNSSEC. A
@@ -87,8 +88,8 @@ type Recipient struct {
 	// not advertise is never sent to it: this recipient alone fails on that
 	// server and stays pending for the next candidate. A parameter this module
 	// does not know counts as advertised when the server lists an EHLO keyword
-	// of the same name. Extra must not repeat a parameter that a typed field
-	// already sets.
+	// of the same name. A parameter with a typed field may appear once, set
+	// there or in Extra.
 	Options *smtp.RcptOptions
 
 	_ struct{}

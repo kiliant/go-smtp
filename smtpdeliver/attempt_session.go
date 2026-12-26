@@ -601,9 +601,9 @@ func (s *sourceReader) Read(p []byte) (int, error) {
 	case err != nil:
 		s.err = err
 		// Never the bare error: io.ReadFull reports a short last chunk as
-		// io.ErrUnexpectedEOF, so BDAT chunking would take that error from
-		// the source, a truncated spool file say, for the end of the content
-		// and complete half a message.
+		// io.ErrUnexpectedEOF. Code that fills chunks with it would take that
+		// error from the source, a truncated spool file say, for the end of
+		// the content and complete half a message.
 		return n, fmt.Errorf("%w: %w", errMessageSource, err)
 	}
 	return n, err

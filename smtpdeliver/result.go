@@ -162,7 +162,8 @@ const (
 	// DispositionTemporary means no delivery occurred and an unchanged retry
 	// later is safe and may succeed (RFC 5321 §4.2.1 4yz class). A 552 that
 	// refuses a recipient because the transaction has too many counts as
-	// temporary too (RFC 5321 §4.5.3.1.10), so Reply can hold a 5yz code.
+	// temporary too (RFC 5321 §4.5.3.1.10), so Reply can hold a 5yz code and
+	// Status one of class 5. Sort by Disposition, not by class.
 	DispositionTemporary Disposition = "temporary-failure"
 	// DispositionPermanent means no delivery occurred and an unchanged retry
 	// should not be automatic (RFC 5321 §4.2.1 5yz class).
