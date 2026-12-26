@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -275,4 +277,55 @@ func TestTestingPolicyMismatchProceeds(t *testing.T) {
 			t.Errorf("%s: report = %+v, want the MX mismatch", mode, p)
 		}
 	}
+}
+
+// recordingJar offers a cookie for every request and records the answers.
+type recordingJar struct{ set int }
+
+func (j *recordingJar) SetCookies(*url.URL, []*http.Cookie) { j.set++ }
+func (j *recordingJar) Cookies(*url.URL) []*http.Cookie {
+	return []*http.Cookie{{Name: "session", Value: "secret"}}
+}
+
+// TestPolicyFetchIgnoresCallerCookies: Options.HTTPClient may be shared with
+// other code. Its cookies must neither reach a policy host nor be set by one.
+func TestPolicyFetchIgnoresCallerCookies(t *testing.T) {
+	ps := newPolicyServer(t)
+	ps.setHandler(func(w http.ResponseWriter, _ *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "track", Value: "1"})
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte(enforcePolicy))
+	})
+	jar := &recordingJar{}
+	ps.client.Jar = jar
+	d, err := New(&Options{HTTPClient: ps.client, DisableLoopElimination: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.fetchPolicy(context.Background(), "example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if got := ps.sent[0].Get("Cookie"); got != "" || jar.set != 0 {
+		t.Errorf("policy fetch sent Cookie %q and stored %d answers in the caller's jar", got, jar.set)
+	}
+	if ps.client.Jar != jar {
+		t.Error("the caller's client was changed")
+	}
+}
+
+// TestRecipientDecidedTwicePanics: a second decision for one recipient is a
+// bug in this package that could turn a delivered recipient into a retried
+// one, so it must not pass silently.
+func TestRecipientDecidedTwicePanics(t *testing.T) {
+	o := newDestinationOutcomes("example.com", []Recipient{{Address: "a@example.com"}})
+	o.finish(0, DispositionDelivered, nil, statusNone, nil, 0)
+	defer func() {
+		if recover() == nil {
+			t.Error("the second decision was accepted")
+		}
+		if got := o.result.Recipients[0].Disposition; got != DispositionDelivered {
+			t.Errorf("disposition = %s, want the first decision", got)
+		}
+	}()
+	o.finish(0, DispositionTemporary, nil, statusNone, nil, 0)
 }
