@@ -18,11 +18,19 @@ outcomes rather than repeating commit messages.
   caller can tell a possibly accepted message from one that certainly failed
   and avoid duplicate deliveries on retry. The original cause stays reachable
   through `errors.Is` and `errors.As`.
-- **New package `smtpdeliver`** (in progress on the integration branch; not
-  released until its API review): the delivery attempt layer from
-  `docs/DELIVERY-DESIGN.md`. This entry covers its exported types,
-  configuration validation and standard-library resolver; routing, MTA-STS,
-  DANE and the attempt engine follow.
+- **Exported API: new package `smtpdeliver`.** `Deliverer.Deliver` makes one
+  delivery attempt for a message and returns one outcome per recipient:
+  delivered, temporary failure, permanent failure, not attempted, or
+  indeterminate when the server may have accepted the message. It covers:
+  - MX routing with failover over all addresses, null MX (RFC 7505) and
+    detection of an MX that points back at the sender (RFC 5321 §5);
+  - MTA-STS (RFC 8461), with a policy cache the caller can make durable;
+  - DANE (RFC 7672) through a DNSSEC-validating resolver the caller supplies;
+  - REQUIRETLS (RFC 8689) across all MX hosts of a domain.
+
+  A recipient whose message may have been accepted is never offered to another
+  server. The package has no queue, no retry schedule and no bounce messages.
+  It is covered by the v1 compatibility promise from this release on.
 
 ### Changed
 

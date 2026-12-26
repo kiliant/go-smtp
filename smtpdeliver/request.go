@@ -27,8 +27,9 @@ type Request struct {
 	//
 	// Not every MX host supports every parameter. SIZE (RFC 1870) and the
 	// parameters in Delivery.DSN (RFC 3461) are left out for a server that
-	// does not advertise them. Any other parameter a server does not advertise is never sent to
-	// it: the attempt on that server fails and the next candidate is tried.
+	// does not advertise them. Any other parameter a server does not advertise
+	// is never sent to it: the attempt on that server fails and the next
+	// candidate is tried.
 	//
 	// Extra must not set SIZE, BODY, SMTPUTF8 or REQUIRETLS. These decide
 	// which servers may receive the message, so they have typed fields.
@@ -74,9 +75,9 @@ type Recipient struct {
 	Address string
 	// Options carries RCPT TO parameters (RFC 5321 §4.1.1.3). It is never
 	// modified. The parameters in Delivery.DSN (RFC 3461) are left out for a
-	// server that does not advertise DSN. Any other parameter a server does not advertise
-	// is never sent to it: this recipient alone fails on that server and
-	// stays pending for the next candidate.
+	// server that does not advertise DSN. Any other parameter a server does
+	// not advertise is never sent to it: this recipient alone fails on that
+	// server and stays pending for the next candidate.
 	Options *smtp.RcptOptions
 
 	_ struct{}
