@@ -98,22 +98,24 @@ func printableReplyRune(r rune) bool {
 
 // restrictUTF8 applies RFC 6531 section 3.7.4. A reply may contain UTF-8 only in
 // a mailbox name, and only when the client asked for it: after VRFY and EXPN, and
-// with codes 251 and 551. Where the client did not ask, the reply must not show
-// the mailbox, because an altered address could be a valid wrong one. In any
-// other text the characters are replaced.
+// with codes 251 and 551 for a recipient. Where the client did not ask, the reply
+// must not show the mailbox, because an altered address could be a valid wrong
+// one. In any other text the characters are replaced.
 func restrictUTF8(command string, reply wireReply, requested bool) wireReply {
 	if !hasNonASCII(strings.Join(reply.lines, "")) {
 		return reply
 	}
 	lookup := command == "VRFY" || command == "EXPN"
-	forward := reply.code == 251 || reply.code == 551
+	forward := (command == "RCPT" || command == "DATA") && (reply.code == 251 || reply.code == 551)
 	switch {
 	case requested && (lookup || forward):
 	case lookup && reply.code/100 == 2:
 		return wireReply{code: 252, enhanced: smtp.EnhancedCode{Class: 2, Subject: 6, Detail: 8}, text: "Showing the mailbox name requires SMTPUTF8"}
-	case reply.code == 551:
+	case lookup && reply.code/100 == 5:
+		return wireReply{code: 550, enhanced: smtp.EnhancedCode{Class: 5, Subject: 6, Detail: 8}, text: "Showing the mailbox name requires SMTPUTF8"}
+	case forward && reply.code == 551:
 		return wireReply{code: 550, enhanced: smtp.EnhancedCode{Class: 5, Subject: 6, Detail: 8}, text: "User not local; showing the address requires SMTPUTF8"}
-	case reply.code == 251:
+	case forward:
 		return wireReply{code: 250, enhanced: smtp.EnhancedCode{Class: 2, Subject: 1, Detail: 5}, text: "Recipient OK"}
 	default:
 		lines := make([]string, len(reply.lines))

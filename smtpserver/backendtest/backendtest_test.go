@@ -187,6 +187,8 @@ func TestCheckInspectsEverySuccessReply(t *testing.T) {
 		{name: "refusal", reply: &smtpserver.SuccessReply{Code: 550, Lines: []string{"no"}}, want: "code 550"},
 		{name: "no line", reply: &smtpserver.SuccessReply{Code: 250}, want: "no line"},
 		{name: "line break", reply: &smtpserver.SuccessReply{Code: 250, Lines: []string{"a\r\nb"}}, want: "cannot be sent"},
+		{name: "C1 control character", reply: &smtpserver.SuccessReply{Code: 250, Lines: []string{"\u0085"}}, want: "cannot be sent"},
+		{name: "broken UTF-8", reply: &smtpserver.SuccessReply{Code: 250, Lines: []string{"\xff"}}, want: "cannot be sent"},
 		{name: "escape sequence", reply: &smtpserver.SuccessReply{Code: 250, Lines: []string{"\x1b[2J"}}, want: "cannot be sent"},
 		{name: "wrong class", reply: &smtpserver.SuccessReply{Code: 250, Enhanced: smtp.EnhancedCode{Class: 4}, Lines: []string{"a"}}, want: "cannot be sent"},
 	}
