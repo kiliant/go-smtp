@@ -63,6 +63,12 @@ Additive, so not blocking, but wanted by any backend that logs or applies
 policy: the name the client gave in `EHLO`/`HELO`/`LHLO`, as a function on
 `ConnInfo` like `TLSState`, because it can change during a session.
 
+`NewServer(nil)` fails, because `Listener` and `Backend` are required.
+`API-STABILITY.md` §3 says that a nil options pointer must always be valid, so
+this needs a written exception approved by the human before v1, like the one for
+`smtpdeliver.New`. The alternative, moving both into parameters, breaks the rule
+that options go in structs.
+
 ## Before the freeze, ask again
 
 api-guardian walks the complete exported surface with CLAUDE.md's question, at
