@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"strings"
@@ -32,6 +33,13 @@ type fakePeer struct {
 	dropAfterDot bool
 	// dropOnDATA closes the connection on the DATA command, before 354.
 	dropOnDATA bool
+	// ehlo, startTLS and dataCommand replace the default replies when set;
+	// an empty ehlo result keeps the default. A 421 also ends the session.
+	ehlo        func(tlsActive bool) string
+	startTLS    string
+	dataCommand string
+	// dropInHandshake closes the connection after the 220 to STARTTLS.
+	dropInHandshake bool
 
 	mu         sync.Mutex
 	sessions   int
@@ -114,6 +122,7 @@ func (p *fakePeer) serve(conn net.Conn) {
 	tlsActive := false
 	var from string
 	var rcpts []string
+	var chunks strings.Builder
 	for {
 		line, err := r.ReadString('\n')
 		if err != nil {
@@ -126,6 +135,15 @@ func (p *fakePeer) serve(conn net.Conn) {
 		verb := strings.ToUpper(strings.SplitN(line, " ", 2)[0])
 		switch verb {
 		case "EHLO":
+			if p.ehlo != nil {
+				if reply := p.ehlo(tlsActive); reply != "" {
+					write(reply)
+					if strings.HasPrefix(reply, "421") {
+						return
+					}
+					continue
+				}
+			}
 			out := []string{"fake.test"}
 			for _, e := range p.ext {
 				if tlsActive && e == "STARTTLS" {
@@ -141,6 +159,14 @@ func (p *fakePeer) serve(conn net.Conn) {
 				write("250" + sep + l)
 			}
 		case "STARTTLS":
+			if p.startTLS != "" {
+				write(p.startTLS)
+				continue
+			}
+			if p.dropInHandshake {
+				write("220 2.0.0 go ahead")
+				return
+			}
 			if p.cert == nil {
 				write("454 4.7.0 TLS not available")
 				continue
@@ -176,6 +202,10 @@ func (p *fakePeer) serve(conn net.Conn) {
 			if p.dropOnDATA {
 				return
 			}
+			if p.dataCommand != "" {
+				write(p.dataCommand)
+				continue
+			}
 			write("354 go ahead")
 			var body strings.Builder
 			for {
@@ -202,6 +232,23 @@ func (p *fakePeer) serve(conn net.Conn) {
 			}
 			from, rcpts = "", nil
 			write(reply)
+		case "BDAT":
+			var size int64
+			var last string
+			_, _ = fmt.Sscanf(strings.ToUpper(line), "BDAT %d %s", &size, &last)
+			if _, err := io.CopyN(&chunks, r, size); err != nil {
+				return
+			}
+			if last != "LAST" {
+				write("250 2.0.0 chunk ok")
+				continue
+			}
+			p.mu.Lock()
+			p.deliveries = append(p.deliveries, fakeDelivery{from: from, rcpts: append([]string(nil), rcpts...), body: chunks.String()})
+			p.mu.Unlock()
+			from, rcpts = "", nil
+			chunks.Reset()
+			write("250 2.0.0 queued as Q1")
 		case "RSET":
 			from, rcpts = "", nil
 			write("250 ok")
