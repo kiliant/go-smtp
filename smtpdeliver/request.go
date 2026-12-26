@@ -29,10 +29,16 @@ type Request struct {
 	// parameters in Delivery.DSN (RFC 3461) are left out for a server that
 	// does not advertise them. Any other parameter a server does not advertise
 	// is never sent to it: the attempt on that server fails and the next
-	// candidate is tried.
+	// candidate is tried. A parameter this module does not know counts as
+	// advertised when the server lists an EHLO keyword of the same name.
 	//
 	// Extra must not set SIZE, BODY, SMTPUTF8 or REQUIRETLS. These decide
-	// which servers may receive the message, so they have typed fields.
+	// which servers may receive the message, so they have typed fields. Nor
+	// may it repeat a parameter that a typed field already sets.
+	//
+	// Delivery.RequireTLS (RFC 8689) needs a way to authenticate the MX host:
+	// Options.MTASTS, or a Resolver.LookupMX that validates DNSSEC. A
+	// Deliverer with neither refuses the request.
 	MailOptions *smtp.MailOptions
 	// Message supplies the content, opened afresh for every transfer attempt.
 	Message MessageSource
@@ -41,6 +47,7 @@ type Request struct {
 	Destinations []Destination
 
 	_ struct{}
+	_ notComparable
 }
 
 // Destination is one routing group: the recipients reached through one RFC
@@ -63,6 +70,7 @@ type Destination struct {
 	Recipients []Recipient
 
 	_ struct{}
+	_ notComparable
 }
 
 // Recipient is one RFC 5321 §4.1.1.3 forward-path and its RCPT parameters.
@@ -77,10 +85,14 @@ type Recipient struct {
 	// modified. The parameters in Delivery.DSN (RFC 3461) are left out for a
 	// server that does not advertise DSN. Any other parameter a server does
 	// not advertise is never sent to it: this recipient alone fails on that
-	// server and stays pending for the next candidate.
+	// server and stays pending for the next candidate. A parameter this module
+	// does not know counts as advertised when the server lists an EHLO keyword
+	// of the same name. Extra must not repeat a parameter that a typed field
+	// already sets.
 	Options *smtp.RcptOptions
 
 	_ struct{}
+	_ notComparable
 }
 
 // MessageSource supplies message content (RFC 5322) for every transfer
@@ -99,7 +111,14 @@ type MessageSource struct {
 	Size *int64
 
 	_ struct{}
+	_ notComparable
 }
+
+// notComparable, as a blank field, makes a struct type that == does not accept.
+// A comparable exported struct could never gain a slice, map or function field:
+// a caller may already compare it or use it as a map key, so that addition
+// would break them.
+type notComparable [0]func()
 
 // OpenMessageOptions is passed to MessageSource.Open. It has no fields yet;
 // the struct exists so a future attempt detail is an added field rather than
@@ -108,6 +127,7 @@ type MessageSource struct {
 // value, so the nil-means-defaults rule does not apply to it.
 type OpenMessageOptions struct {
 	_ struct{}
+	_ notComparable
 }
 
 // DeliverOptions configures one Deliverer.Deliver call (RFC 5321 §3.3). It
@@ -115,12 +135,14 @@ type OpenMessageOptions struct {
 // configuration. A field added later inherits that configuration when zero.
 type DeliverOptions struct {
 	_ struct{}
+	_ notComparable
 }
 
 // RefreshPolicyOptions configures one Deliverer.RefreshPolicy call (RFC 8461
 // §5.1). It has no fields yet. A nil *RefreshPolicyOptions means defaults.
 type RefreshPolicyOptions struct {
 	_ struct{}
+	_ notComparable
 }
 
 // destination is a validated Destination with its normalised domain.
@@ -152,6 +174,9 @@ func (d *Deliverer) validateRequest(request *Request) ([]destination, error) {
 	}
 	if err := validateMailOptions(request.EnvelopeFrom, request.MailOptions); err != nil {
 		return nil, err
+	}
+	if wantsRequireTLS(request.MailOptions) && d.mtasts == nil && !d.customMX {
+		return nil, errors.New("smtpdeliver: REQUIRETLS needs Options.MTASTS or a DNSSEC-validating Resolver.LookupMX (RFC 8689 §4.2.1); without either no MX host can qualify")
 	}
 	if len(request.Destinations) == 0 {
 		return nil, errors.New("smtpdeliver: Request has no destinations")
@@ -188,6 +213,22 @@ func (d *Deliverer) validateRequest(request *Request) ([]destination, error) {
 		out = append(out, destination{domain: domain, recipients: append([]Recipient(nil), dest.Recipients...)})
 	}
 	return out, nil
+}
+
+// validateIdentity accepts what may follow EHLO: nothing (the default), a
+// domain or an address literal (RFC 5321 §4.1.1.1). Host names with an
+// underscore are common enough in practice to be let through.
+func validateIdentity(name string) error {
+	if name == "" {
+		return nil
+	}
+	if strings.HasPrefix(name, "[") && strings.HasSuffix(name, "]") && isAddressLiteral(name[1:len(name)-1]) {
+		return nil
+	}
+	if _, err := normalizeDomain(strings.ReplaceAll(name, "_", "x")); err != nil || strings.HasSuffix(name, ".") {
+		return fmt.Errorf("smtpdeliver: Identity %q is neither a domain nor an address literal (RFC 5321 §4.1.1.1)", name)
+	}
+	return nil
 }
 
 // normalizeDomain validates an absolute ASCII host name (RFC 1123 §2.1) and

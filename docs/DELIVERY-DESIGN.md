@@ -27,7 +27,8 @@ The five questions in `tasks/T14-delivery-design.md` have concrete answers:
    refresh keeps an unexpired cached policy in force without extending its
    lifetime; an expired policy is never used as stale blocking state.
 3. The package owns a connection for one destination attempt and sends one copy
-   for all recipients sharing that destination. It does **not** pool or reuse
+   for all recipients sharing that destination, unless the servers accept only
+   some of them at a time. It does **not** pool or reuse
    sessions across calls or policy domains.
 4. A result has two levels: one `DestinationResult` per input destination and
    one final `RecipientOutcome` per input recipient, plus the chronological MX
@@ -795,6 +796,7 @@ notes.
 
 | Situation | Decision | Basis |
 |---|---|---|
+| A server answers RCPT with 552 because the transaction has too many recipients: 5.5.3, or no enhanced code while another recipient was accepted | Temporary; the recipient stays pending for the next candidate | RFC 5321 §4.5.3.1.10. Without an enhanced code a full mailbox looks the same; the next attempt sends that recipient alone and gets the final answer |
 | A server answers RCPT with a 2yz other than 250/251 | Abandon that candidate before DATA; the recipients stay pending for the next candidate | `smtpclient` keeps only 250/251 in a transaction, so content sent now could reach a recipient this side cannot account for |
 | Final replies cannot be matched one to one to accepted recipients | Every affected recipient is `indeterminate` | RFC 5321 §4.2.5: never retry what may have been accepted |
 | REQUIRETLS, every candidate failed | Permanent 5.7.10 (5.7.30 when REQUIRETLS was not advertised) only if every failure was a requirement failure: no STARTTLS offered, a 5yz to STARTTLS, a certificate or DANE authentication failure, an MX neither DNSSEC- nor MTA-STS-validated, or REQUIRETLS not advertised. A 4yz to STARTTLS, a network error, a refused connection, or any failure on a candidate that met the requirements leaves the ordinary temporary outcome | RFC 8689 §4.2.1 |
@@ -803,6 +805,11 @@ notes.
 | `MaxAddresses` left an MX host or an address untried | No permanent "no MX can take the message" verdict (REQUIRETLS, SMTPUTF8, 8-bit, size); the outcome is temporary | Those verdicts speak for every MX, and the untried one might take the message. With equal preferences the shuffle decides which hosts are tried, so a retry can succeed |
 | DSN parameters and a server without DSN | Relay without them | RFC 3461 §4 relay behaviour; reporting the "relayed" status later is an additive `RecipientOutcome` field |
 | Addresses with framing characters, non-ASCII without SMTPUTF8, malformed typed or `Extra` parameters, or a command above 8 KiB of caller text | Rejected by request validation before any I/O, by the rules `smtpclient` applies locally (`TestRequestRulesMatchClient`) | One malformed recipient must not fail every candidate as if servers were at fault. Like `New`'s, this validation may only be loosened after the release |
+| A parameter in `Extra` that a typed field also sets, or RET, ENVID, NOTIFY or ORCPT twice in `Extra` | Rejected. A repeated keyword this module does not know is accepted | RFC 3461 §4.5. A 501 to MAIL would be a permanent failure for every recipient. Typed fields added later must keep their keyword usable through `Extra` alone |
+| `MTPriority` outside -9 to 9 | Rejected; `Extra` still carries any value | RFC 6710 |
+| REQUIRETLS without `Options.MTASTS` and without a caller-supplied `Resolver.LookupMX` | Rejected before any I/O | No MX could ever qualify (RFC 8689 §4.2.1), so a gap in the local configuration would bounce the mail |
+| `Options.Identity` that is neither a domain nor an address literal | `New` fails; an underscore is allowed | RFC 5321 §4.1.1.1. Otherwise every delivery fails as if the servers were at fault |
+| An exported struct | Has a blank `notComparable` field | A comparable struct cannot gain a slice, map or function field after v1; see API-STABILITY.md §7 |
 | SIZE, BODY, SMTPUTF8 or REQUIRETLS in `MailOptions.Extra` | Rejected; the typed fields carry them | These decide which MX qualifies and how content is sent. Through `Extra` they would reach the wire without that enforcement |
 | A well-formed RCPT parameter the server does not advertise (DSN excepted) | Only that recipient fails on that candidate; the others are sent | A parameter one recipient asks for must not cost the others an MX, including one no release models yet |
 | The call ends early (cancellation, message source failure) | A recipient with a failure from an earlier completed attempt keeps it as `temporary-failure`; only recipients never reached are `not-attempted`. Cancellation before any work still returns one result per destination. A passed deadline ends the call even when a socket or the resolver notices it before the context's own timer does. It is no call error when every recipient was already decided | §8 and `Deliver`'s documented contract |

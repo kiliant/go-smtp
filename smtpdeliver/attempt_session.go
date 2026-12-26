@@ -235,6 +235,8 @@ func (d *Deliverer) runAttempt(ctx context.Context, in attemptInput) attemptOutc
 		switch {
 		case unsendable[k] != nil:
 			dec.cause = unsendable[k]
+		case tooManyRecipients(r, len(accepted) != 0):
+			dec.reply = &reply
 		case r.Code >= 500:
 			dec.disposition, dec.reply = DispositionPermanent, &reply
 		case r.Code == 250 || r.Code == 251:
@@ -285,6 +287,22 @@ func (d *Deliverer) runAttempt(ctx context.Context, in attemptInput) attemptOutc
 		return endedBeforeContent(out, in, accepted, received)
 	}
 	return d.applyContentResult(ctx, out, in, accepted, result, err)
+}
+
+// tooManyRecipients reports whether a RCPT was refused with 552 because the
+// transaction is full. RFC 5321 §4.5.3.1.10 asks clients to treat that as
+// temporary, although the code is permanent: RFC 821 had listed the wrong one.
+// The same code also stands for a full mailbox. Without an enhanced code the
+// two look alike, so an accepted recipient in the same transaction decides; a
+// later attempt for the rest alone then gets the final answer.
+func tooManyRecipients(r smtp.RecipientResult, anyAccepted bool) bool {
+	if r.Code != 552 {
+		return false
+	}
+	if r.Enhanced.String() == "" {
+		return anyAccepted
+	}
+	return r.Enhanced.Subject == 5 && r.Enhanced.Detail == 3
 }
 
 // sendRecipients sends one RCPT per batch entry and returns one reply per

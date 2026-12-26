@@ -38,6 +38,7 @@ type Deliverer struct {
 	dial            func(ctx context.Context, req *DialRequest) (net.Conn, error)
 	httpClient      *http.Client
 	tlsConfig       *tls.Config
+	customMX        bool // the caller supplied LookupMX, so an MX may be DNSSEC-secure
 	identity        string
 	localNames      []string
 	localAddresses  []netip.Addr
@@ -57,11 +58,15 @@ func New(opts *Options) (*Deliverer, error) {
 		opts = &Options{}
 	}
 	d := &Deliverer{
+		customMX:        opts.Resolver.LookupMX != nil,
 		identity:        opts.Identity,
 		loopElimination: !opts.DisableLoopElimination,
 		trace:           opts.Trace,
 	}
 
+	if err := validateIdentity(opts.Identity); err != nil {
+		return nil, err
+	}
 	if opts.DANE != nil {
 		r := opts.Resolver
 		if r.LookupMX == nil || r.LookupIP == nil || r.LookupTLSA == nil {

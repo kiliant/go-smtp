@@ -17,6 +17,7 @@ type Result struct {
 	Destinations []DestinationResult
 
 	_ struct{}
+	_ notComparable
 }
 
 // DestinationResult is the outcome for one routing domain (RFC 5321 §5).
@@ -39,6 +40,7 @@ type DestinationResult struct {
 	Recipients []RecipientOutcome
 
 	_ struct{}
+	_ notComparable
 }
 
 // RecipientOutcome is the final outcome for one requested recipient
@@ -82,6 +84,7 @@ type RecipientOutcome struct {
 	Attempt int
 
 	_ struct{}
+	_ notComparable
 }
 
 // AttemptResult records one attempt on one MX host (RFC 5321 §5.1) and, once
@@ -116,6 +119,7 @@ type AttemptResult struct {
 	Cause error
 
 	_ struct{}
+	_ notComparable
 }
 
 // PolicyResult describes one transport policy evaluation: RFC 8461 MTA-STS or
@@ -142,6 +146,7 @@ type PolicyResult struct {
 	Cause error
 
 	_ struct{}
+	_ notComparable
 }
 
 // Disposition is a recipient's final state after one Deliver call, in terms a
@@ -155,7 +160,9 @@ const (
 	// responsibility for the message (RFC 5321 §4.2.5).
 	DispositionDelivered Disposition = "delivered"
 	// DispositionTemporary means no delivery occurred and an unchanged retry
-	// later is safe and may succeed (RFC 5321 §4.2.1 4yz class).
+	// later is safe and may succeed (RFC 5321 §4.2.1 4yz class). A 552 that
+	// refuses a recipient because the transaction has too many counts as
+	// temporary too (RFC 5321 §4.5.3.1.10), so Reply can hold a 5yz code.
 	DispositionTemporary Disposition = "temporary-failure"
 	// DispositionPermanent means no delivery occurred and an unchanged retry
 	// should not be automatic (RFC 5321 §4.2.1 5yz class).

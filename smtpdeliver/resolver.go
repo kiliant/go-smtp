@@ -33,6 +33,7 @@ type Resolver struct {
 	LookupTLSA func(ctx context.Context, req *LookupTLSARequest) (TLSALookup, error)
 
 	_ struct{}
+	_ notComparable
 }
 
 // LookupMXRequest asks for the MX records of one name (RFC 5321 §5.1).
@@ -45,6 +46,7 @@ type LookupMXRequest struct {
 	Name string
 
 	_ struct{}
+	_ notComparable
 }
 
 // LookupIPRequest asks for the A and AAAA records of one name (RFC 1035,
@@ -58,6 +60,7 @@ type LookupIPRequest struct {
 	Name string
 
 	_ struct{}
+	_ notComparable
 }
 
 // LookupTXTRequest asks for the TXT records of one name (RFC 1035 §3.3.14).
@@ -70,6 +73,7 @@ type LookupTXTRequest struct {
 	Name string
 
 	_ struct{}
+	_ notComparable
 }
 
 // LookupTLSARequest asks for the TLSA records of one name (RFC 6698 §3), such
@@ -83,6 +87,7 @@ type LookupTLSARequest struct {
 	Name string
 
 	_ struct{}
+	_ notComparable
 }
 
 // MXLookup is the answer to an MX query (RFC 5321 §5.1).
@@ -101,6 +106,7 @@ type MXLookup struct {
 	Security DNSSECStatus
 
 	_ struct{}
+	_ notComparable
 }
 
 // MX is one MX record (RFC 1035 §3.3.9).
@@ -115,6 +121,7 @@ type MX struct {
 	Preference uint16
 
 	_ struct{}
+	_ notComparable
 }
 
 // IPLookup is the answer to an address query (RFC 1035, RFC 3596).
@@ -134,6 +141,7 @@ type IPLookup struct {
 	Security DNSSECStatus
 
 	_ struct{}
+	_ notComparable
 }
 
 // TXTLookup is the answer to a TXT query (RFC 1035 §3.3.14).
@@ -153,6 +161,7 @@ type TXTLookup struct {
 	Security DNSSECStatus
 
 	_ struct{}
+	_ notComparable
 }
 
 // TLSALookup is the answer to a TLSA query (RFC 6698 §2).
@@ -171,6 +180,7 @@ type TLSALookup struct {
 	Security DNSSECStatus
 
 	_ struct{}
+	_ notComparable
 }
 
 // TLSA is one RFC 6698 §2.1 TLSA record.
@@ -189,6 +199,7 @@ type TLSA struct {
 	Association []byte
 
 	_ struct{}
+	_ notComparable
 }
 
 // LookupState says whether a queried name exists (RFC 2308). It is an open
@@ -224,6 +235,9 @@ const (
 	// §2.1.1 treats it as a lookup failure.
 	DNSSECIndeterminate DNSSECStatus = "indeterminate"
 	// DNSSECUnvalidated means the resolver did not validate, as for the
-	// standard-library fallback. It can never enable RFC 7672 DANE.
+	// standard-library fallback. Without DANE such an answer is used as it is.
+	// When Options.DANE is set, in any mode, it is a lookup failure, as is an
+	// unknown or empty status: RFC 7672 §2.1.1 needs to know whether the zone
+	// is signed.
 	DNSSECUnvalidated DNSSECStatus = "unvalidated"
 )

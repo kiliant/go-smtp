@@ -24,6 +24,7 @@ type Event struct {
 	Cause error
 
 	_ struct{}
+	_ notComparable
 }
 
 // EventKind classifies an Event by delivery stage (RFC 5321 §3, RFC 8461,

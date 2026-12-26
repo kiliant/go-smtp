@@ -23,8 +23,9 @@ func contextEnded(ctx context.Context) error {
 
 // Deliver makes one bounded delivery attempt of request to every destination
 // (RFC 5321 §5): it resolves MX hosts, applies MTA-STS (RFC 8461) and DANE
-// (RFC 7672) where configured, and sends one copy per destination for all its
-// recipients. A nil opts means defaults.
+// (RFC 7672) where configured, and sends the message. Recipients of one
+// destination share a transaction where the servers allow it; how many
+// transactions are used is not specified. A nil opts means defaults.
 //
 // A remote refusal is not a call error: it returns a Result and a nil error.
 // An invalid request returns an empty Result and an error before any DNS or

@@ -60,8 +60,10 @@ type Options struct {
 	// without such a requirement the Deliverer itself authenticates nothing;
 	// only the caller's own hooks can.
 	TLSConfig *tls.Config
-	// Identity is the client name sent in EHLO (RFC 5321 §4.1.1.1). Empty
-	// selects smtpclient's default.
+	// Identity is the client name sent in EHLO: a domain or an address literal
+	// in brackets (RFC 5321 §4.1.1.1). New refuses anything else, except that
+	// an underscore is allowed in a domain. Empty selects smtpclient's
+	// default.
 	Identity string
 	// LocalNames are the host names by which this sender is known, used for
 	// RFC 5321 §5.1 loop elimination. New requires at least one entry in
@@ -99,6 +101,7 @@ type Options struct {
 	Trace func(Event)
 
 	_ struct{}
+	_ notComparable
 }
 
 // Timeouts bounds delivery stages. Today it covers the stages this package
@@ -118,6 +121,7 @@ type Timeouts struct {
 	PolicyFetch time.Duration
 
 	_ struct{}
+	_ notComparable
 }
 
 // DialRequest describes one connection a Deliverer needs to an RFC 5321 SMTP
@@ -142,6 +146,7 @@ type DialRequest struct {
 	Domain string
 
 	_ struct{}
+	_ notComparable
 }
 
 // MTASTSOptions configures RFC 8461 MTA-STS. A nil *MTASTSOptions on Options
@@ -154,6 +159,7 @@ type MTASTSOptions struct {
 	Cache PolicyCache
 
 	_ struct{}
+	_ notComparable
 }
 
 // DANEOptions configures RFC 7672 DANE for SMTP. A nil *DANEOptions on Options
@@ -170,6 +176,7 @@ type DANEOptions struct {
 	Mode DANEMode
 
 	_ struct{}
+	_ notComparable
 }
 
 // DANEMode selects how strictly a Deliverer enforces RFC 7672 DANE. It is an
@@ -184,6 +191,9 @@ const (
 	// also require the certificate to match one of them; a failed TLSA
 	// lookup makes that MX unreachable. Without secure TLSA records DANE adds
 	// no requirement (RFC 7672 §2.2); MTA-STS and REQUIRETLS still apply.
+	//
+	// In every mode the Resolver must validate. An MX or address answer whose
+	// Security is neither DNSSECSecure nor DNSSECInsecure is a lookup failure.
 	DANEOpportunistic DANEMode = "opportunistic"
 	// DANEMandatory treats the absence of secure usable TLSA records as a
 	// temporary failure. It is local policy layered on RFC 7672, which itself
@@ -191,8 +201,9 @@ const (
 	DANEMandatory DANEMode = "mandatory"
 	// DANEAudit records DANE failures, including TLSA lookup failures, a
 	// missing STARTTLS and certificate mismatches, without blocking delivery:
-	// the "audit only" mode of RFC 7672 §9.1. DANE then adds no requirement;
-	// MTA-STS and REQUIRETLS still apply.
+	// the "audit only" mode of RFC 7672 §9.1. MTA-STS and REQUIRETLS still
+	// apply, and so does the need for a validating Resolver: an MX or address
+	// answer that was not validated is a lookup failure in this mode too.
 	DANEAudit DANEMode = "audit"
 )
 
@@ -215,6 +226,7 @@ type PolicyCache struct {
 	Store func(ctx context.Context, req *PolicyCacheStoreRequest) error
 
 	_ struct{}
+	_ notComparable
 }
 
 // PolicyCacheLoadRequest asks a PolicyCache for one RFC 8461 policy. The
@@ -227,6 +239,7 @@ type PolicyCacheLoadRequest struct {
 	Domain string
 
 	_ struct{}
+	_ notComparable
 }
 
 // PolicyCacheStoreRequest asks a PolicyCache to save one RFC 8461 policy. The
@@ -239,6 +252,7 @@ type PolicyCacheStoreRequest struct {
 	Entry PolicyCacheEntry
 
 	_ struct{}
+	_ notComparable
 }
 
 // PolicyCacheEntry is one cached RFC 8461 MTA-STS policy. Body is the
@@ -264,6 +278,7 @@ type PolicyCacheEntry struct {
 	FetchedAt time.Time
 
 	_ struct{}
+	_ notComparable
 }
 
 // MTASTSPolicy is a parsed RFC 8461 §3.2 policy file.
@@ -280,6 +295,7 @@ type MTASTSPolicy struct {
 	MaxAge time.Duration
 
 	_ struct{}
+	_ notComparable
 }
 
 // MTASTSMode is the RFC 8461 §5 policy mode. It is an open string type: a

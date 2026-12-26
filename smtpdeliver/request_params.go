@@ -27,10 +27,15 @@ var reservedMailParams = map[string]string{
 	"REQUIRETLS": "MailOptions.Delivery.RequireTLS",
 }
 
+// singleParams are the parameters RFC 3461 §4.5 allows once per command.
+var singleParams = map[string]bool{"RET": true, "ENVID": true, "NOTIFY": true, "ORCPT": true}
+
 // validateMailOptions rejects MAIL parameters no server could be sent, so
 // that a malformed request is a call error and not a temporary failure at
 // every MX host. The rules are those smtpclient applies before writing; the
-// two are held together by TestRequestRulesMatchClient.
+// two are held together by TestRequestRulesMatchClient. Where smtpclient would
+// send a value that servers must refuse, these rules are stricter: a 501 to
+// MAIL is final for every recipient (TestRequestRulesStricterThanClient).
 func validateMailOptions(from string, opts *smtp.MailOptions) error {
 	if opts == nil {
 		return validateCommandText("EnvelopeFrom", from, nil)
@@ -70,6 +75,9 @@ func validateMailOptions(from string, opts *smtp.MailOptions) error {
 		texts = append(texts, l.Solicit, l.TransitID, l.Submitter)
 	}
 	if err := validateParams("MailOptions.Extra", opts.Extra); err != nil {
+		return err
+	}
+	if err := validateRepeats("MailOptions.Extra", typedMailParams(opts), opts.Extra); err != nil {
 		return err
 	}
 	for i, p := range opts.Extra {
@@ -117,7 +125,75 @@ func validateRcptOptions(where, address string, opts *smtp.RcptOptions) error {
 	if err := validateParams(where+".Options.Extra", opts.Extra); err != nil {
 		return err
 	}
+	if err := validateRepeats(where+".Options.Extra", typedRcptParams(opts), opts.Extra); err != nil {
+		return err
+	}
 	return validateCommandText(where, address, opts.Extra, texts...)
+}
+
+// typedMailParams lists the MAIL parameters that opts' typed fields put on the
+// wire, except the reserved ones, which Extra may never name.
+func typedMailParams(opts *smtp.MailOptions) []string {
+	var out []string
+	add := func(set bool, keywords ...string) {
+		if set {
+			out = append(out, keywords...)
+		}
+	}
+	add(opts.Auth != "", "AUTH")
+	if d := opts.Delivery; d != nil {
+		add(d.DSN != nil && d.DSN.Return != "", "RET")
+		add(d.DSN != nil && d.DSN.EnvelopeID != "", "ENVID")
+		add(d.DeliverBy != nil, "BY")
+		// One hold-param, under either name (RFC 4865 §3).
+		add(d.FutureRelease != nil, "HOLDFOR", "HOLDUNTIL")
+		add(d.MTPriority != "", "MT-PRIORITY")
+	}
+	if l := opts.Legacy; l != nil {
+		add(l.Solicit != "", "SOLICIT")
+		add(l.TransitID != "", "MTRK")
+		add(l.Submitter != "", "SUBMITTER")
+		add(l.ConPerm, "CONPERM")
+	}
+	return out
+}
+
+// typedRcptParams is typedMailParams for RCPT.
+func typedRcptParams(opts *smtp.RcptOptions) []string {
+	var out []string
+	if d := opts.Delivery; d != nil {
+		if d.DSN != nil && len(d.DSN.Notify) != 0 {
+			out = append(out, "NOTIFY")
+		}
+		if d.DSN != nil && d.DSN.OriginalType != "" {
+			out = append(out, "ORCPT")
+		}
+		if d.RRVS != nil {
+			out = append(out, "RRVS")
+		}
+	}
+	if opts.Legacy != nil && opts.Legacy.ConNeg {
+		out = append(out, "CONNEG")
+	}
+	return out
+}
+
+// validateRepeats rejects an Extra parameter that would appear a second time
+// where that is known to be wrong. A keyword this module does not know may
+// repeat: only its specification can say whether that is allowed.
+func validateRepeats(where string, typed []string, extra []smtp.Param) error {
+	set := map[string]bool{}
+	for _, keyword := range typed {
+		set[keyword] = true
+	}
+	for i, p := range extra {
+		keyword := strings.ToUpper(p.Keyword)
+		if set[keyword] {
+			return fmt.Errorf("smtpdeliver: %s[%d] repeats %s; the command would carry it twice", where, i, keyword)
+		}
+		set[keyword] = singleParams[keyword]
+	}
+	return nil
 }
 
 func validateCommandText(where, path string, extra []smtp.Param, texts ...string) error {
@@ -217,12 +293,9 @@ func validateMTPriority(p smtp.MTPriority) error {
 	if p == "" {
 		return nil
 	}
-	digits := strings.TrimPrefix(string(p), "-")
-	if digits == string(p) {
-		digits = strings.TrimPrefix(digits, "+")
-	}
-	if digits == "" || strings.Trim(digits, "0123456789") != "" {
-		return fmt.Errorf("%q is not a number (RFC 6710)", p)
+	digit := strings.TrimPrefix(string(p), "-")
+	if len(digit) != 1 || digit[0] < '0' || digit[0] > '9' || p == "-0" {
+		return fmt.Errorf("%q is not a priority from -9 to 9 (RFC 6710)", p)
 	}
 	return nil
 }

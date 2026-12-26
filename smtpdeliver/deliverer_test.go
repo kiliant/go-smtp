@@ -163,7 +163,7 @@ func TestNewDoesNotRetainCallerState(t *testing.T) {
 	if d.cache.Load == nil {
 		t.Error("PolicyCache was not copied")
 	}
-	if opts.Timeouts != (Timeouts{}) || opts.MaxDestinations != 0 {
+	if opts.Timeouts.DNS != 0 || opts.Timeouts.Connect != 0 || opts.Timeouts.PolicyFetch != 0 || opts.MaxDestinations != 0 {
 		t.Error("New wrote defaults into the caller's Options")
 	}
 }

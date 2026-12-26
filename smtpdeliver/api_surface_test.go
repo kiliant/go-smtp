@@ -12,6 +12,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -357,6 +358,54 @@ func TestAPISurfaceCallbacks(t *testing.T) {
 	}
 	for _, v := range callbackSignatureViolations(fset, files) {
 		t.Error(v)
+	}
+}
+
+// comparableViolations requires a notComparable field in every exported
+// struct a caller can write as a literal (API-STABILITY.md §7).
+func comparableViolations(files map[string]*ast.File) []string {
+	var out []string
+	for name, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			spec, ok := n.(*ast.TypeSpec)
+			if !ok || !spec.Name.IsExported() || spec.Name.Name == "Deliverer" {
+				return true // only New makes a Deliverer
+			}
+			st, ok := spec.Type.(*ast.StructType)
+			if !ok {
+				return true
+			}
+			for _, field := range st.Fields.List {
+				if id, ok := field.Type.(*ast.Ident); ok && id.Name == "notComparable" && len(field.Names) == 1 && field.Names[0].Name == "_" {
+					return true
+				}
+			}
+			out = append(out, fmt.Sprintf("%s: %s has no blank notComparable field (API-STABILITY.md §7)", name, spec.Name.Name))
+			return true
+		})
+	}
+	sort.Strings(out)
+	return out
+}
+
+func TestAPISurfaceNotComparable(t *testing.T) {
+	_, files := loadOwnPackage(t)
+	for _, v := range comparableViolations(files) {
+		t.Error(v)
+	}
+	// The guard itself has to work.
+	for _, v := range []any{DeliverOptions{}, DialRequest{}, Timeouts{}, RecipientOutcome{}, Event{}} {
+		if reflect.TypeOf(v).Comparable() {
+			t.Errorf("%T is comparable", v)
+		}
+	}
+	_, drifted := parseSource(t, `package smtpdeliver
+type Guarded struct { A int; _ struct{}; _ notComparable }
+type Unguarded struct { A int; _ struct{} }
+type Named struct { X notComparable }
+type internal struct { A int }`)
+	if got := comparableViolations(drifted); len(got) != 2 {
+		t.Errorf("comparableViolations = %v, want Named and Unguarded", got)
 	}
 }
 

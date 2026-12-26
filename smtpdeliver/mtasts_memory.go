@@ -9,6 +9,7 @@ import (
 // yet. A nil *MemoryPolicyCacheOptions means defaults (RFC 8461 §5.1).
 type MemoryPolicyCacheOptions struct {
 	_ struct{}
+	_ notComparable
 }
 
 // NewMemoryPolicyCache returns an in-process RFC 8461 policy cache for tests

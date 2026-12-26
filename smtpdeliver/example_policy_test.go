@@ -47,13 +47,30 @@ func filePolicyCache(path string) (smtpdeliver.PolicyCache, error) {
 			if err != nil {
 				return err
 			}
-			// Write and rename, so a crash leaves the old file or the new one.
-			if err := os.WriteFile(path+".new", data, 0o600); err != nil {
-				return err
-			}
-			return os.Rename(path+".new", path)
+			return replaceFile(path, data)
 		},
 	}, nil
+}
+
+// replaceFile writes, syncs and renames, so that a crash or a power loss leaves
+// the old content or the new one, never a part.
+func replaceFile(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name()) // fails after a successful rename
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 // A durable MTA-STS policy cache. A domain's "enforce" policy protects mail

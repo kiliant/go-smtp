@@ -70,7 +70,7 @@ func ExampleDisposition() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	attempt := func(address string) smtpdeliver.RecipientOutcome {
+	attempt := func(address string) (smtpdeliver.RecipientOutcome, error) {
 		result, err := deliverer.Deliver(context.Background(), &smtpdeliver.Request{
 			EnvelopeFrom: "a@sender.example",
 			Message: smtpdeliver.MessageSource{Open: func(context.Context, *smtpdeliver.OpenMessageOptions) (io.ReadCloser, error) {
@@ -78,15 +78,21 @@ func ExampleDisposition() {
 			}},
 			Destinations: []smtpdeliver.Destination{{Domain: "rcpt.example", Recipients: []smtpdeliver.Recipient{{Address: address}}}},
 		}, nil)
-		if err != nil {
-			log.Print(err)
+		if len(result.Destinations) == 0 {
+			return smtpdeliver.RecipientOutcome{}, err // the request is invalid
 		}
-		return result.Destinations[0].Recipients[0]
+		// An error beside a result means the call ended early. The outcome
+		// still says what is known about the recipient.
+		return result.Destinations[0].Recipients[0], nil
 	}
 
 	queue := []string{"b@rcpt.example", "full@rcpt.example", "nobody@rcpt.example", "lost@rcpt.example"}
 	for _, address := range queue {
-		out := attempt(address)
+		out, err := attempt(address)
+		if err != nil {
+			fmt.Println(address, "- set aside: retrying the same request cannot help:", err)
+			continue
+		}
 		switch out.Disposition {
 		case smtpdeliver.DispositionDelivered:
 			fmt.Println(address, "- remove from the queue")

@@ -350,6 +350,14 @@ Public structs that callers construct are documented as keyed-literal-only, and
 the API-surface test rejects adding a field to a struct that lacks that doc
 comment. Public structs that only *we* construct are safe.
 
+A struct that can be compared with `==` cannot gain a slice, map or function
+field: callers may compare it or use it as a map key, and `apidiff` reports the
+loss as incompatible. Every exported struct in a package released after v1.1.0
+therefore also has a blank field of type `[0]func()`. The structs of `smtp` and
+`smtpclient` were released without one, and adding it there would be the same
+break, so a new field in one of those that is still comparable must be of a
+comparable type; a pointer to a struct always is.
+
 ## 8. The per-recipient result shape
 
 Not a general Go rule — a protocol-specific one that is unfixable after the
