@@ -9,6 +9,13 @@ outcomes rather than repeating commit messages.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-26
+
+This release adds `smtpdeliver`, a package that delivers a message to the mail
+servers of its recipients' domains, and fixes several ways in which `smtpclient`
+could deliver a message twice or only in part. Nothing in the exported API of
+v1.1.0 changes.
+
 ### Added
 
 - **Exported API:** added `smtpclient.ErrFinalStatusUnknown`. It is wrapped
@@ -206,6 +213,7 @@ is [`.github/RELEASING.md`](.github/RELEASING.md). Every future release moves
 the relevant Unreleased entries into a dated version section; every exported
 API change must continue to be labeled explicitly.
 
-[Unreleased]: https://github.com/kiliant/go-smtp/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/kiliant/go-smtp/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/kiliant/go-smtp/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/kiliant/go-smtp/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/kiliant/go-smtp/releases/tag/v1.0.0
