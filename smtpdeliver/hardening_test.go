@@ -230,3 +230,49 @@ func TestHostileCNAME(t *testing.T) {
 		}
 	})
 }
+
+// TestHostileLocalPeerBehindAddressCap: loop elimination looks at a whole
+// equal-preference group, even when the first host of it already fills
+// MaxAddresses. Otherwise a domain that lists this sender next to another
+// host could route the message in a circle (RFC 5321 §5.1).
+func TestHostileLocalPeerBehindAddressCap(t *testing.T) {
+	f := newFakeResolver(DNSSECInsecure)
+	f.setMX("example.com", mxs(10, "a.example.com", 10, "b.example.com"), nil)
+	f.setIP("a.example.com", found("192.0.2.1"), nil)
+	f.setIP("b.example.com", found("198.51.100.25"), nil) // this sender
+	p := newTestPlanner(t, f, func(o *Options) { o.MaxAddresses = 1; o.AllowSingleAddress = true })
+	plan, failure, err := p.plan(context.Background(), "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failure == nil || !errors.Is(failure, errRoutingLoop) {
+		t.Errorf("plan = %v, failure = %v; want the routing loop", describe(plan), failure)
+	}
+}
+
+// TestHostileTLSAUnknownState: a secure answer in a state this package does
+// not know is a failed lookup, never permission to go on without DANE.
+func TestHostileTLSAUnknownState(t *testing.T) {
+	f := newFakeResolver(DNSSECSecure)
+	f.setTLSA("_25._tcp.mx.example.com", TLSALookup{State: "future", Security: DNSSECSecure}, nil)
+	d := daneDeliverer(t, f, DANEOpportunistic, nil)
+	got, err := d.lookupDANE(context.Background(), "example.com", secureStep("mx.example.com"))
+	if err != nil || !errors.Is(got.err, errTLSALookup) {
+		t.Errorf("lookupDANE = %+v, %v; want errTLSALookup", got, err)
+	}
+}
+
+// TestTestingPolicyMismatchProceeds: an MX outside a "testing" policy is
+// reported and still used (RFC 8461 §5); only "enforce" skips it.
+func TestTestingPolicyMismatchProceeds(t *testing.T) {
+	d := daneDeliverer(t, newFakeResolver(DNSSECSecure), DANEOpportunistic, nil)
+	for mode, skipped := range map[string]bool{"testing": false, "enforce": true} {
+		a := d.planTLS(tlsInput{domain: "example.com", step: secureStep("other.example.net"), sts: stsDecision(mode)})
+		if (a.skip != nil) != skipped {
+			t.Errorf("%s: skip = %v, want skipped = %v", mode, a.skip, skipped)
+		}
+		if p := a.report.policies()[0]; p.Kind != PolicyMTASTS || !errors.Is(p.Cause, errMTASTSMXMismatch) {
+			t.Errorf("%s: report = %+v, want the MX mismatch", mode, p)
+		}
+	}
+}
