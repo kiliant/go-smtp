@@ -244,10 +244,14 @@ func validateLegacy(opts *smtp.MailOptions) error {
 	return nil
 }
 
+// maxMailbox is the longest mailbox smtpclient parses, 4096 octets with the
+// angle brackets. RFC 5321 §4.5.3.1.3 requires servers to accept 256.
+const maxMailbox = 4094
+
 // isMailbox reports whether s is an ASCII RFC 5321 §4.1.2 Mailbox.
 func isMailbox(s string) bool {
 	at := strings.LastIndexByte(s, '@')
-	if at < 0 {
+	if at < 0 || len(s) > maxMailbox {
 		return false
 	}
 	local, domain := s[:at], s[at+1:]

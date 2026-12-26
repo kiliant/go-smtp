@@ -1436,6 +1436,8 @@ func TestRequestRulesMatchClient(t *testing.T) {
 		{"SUBMITTER not a mailbox", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: "nobody"}}, nil, false},
 		{"SUBMITTER two at signs", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: "a@@b"}}, nil, false},
 		{"SUBMITTER empty atom", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: "a..b@example.com"}}, nil, false},
+		{"SUBMITTER at the length limit", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: strings.Repeat("a", maxMailbox-12) + "@example.com"}}, nil, true},
+		{"SUBMITTER over the length limit", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: strings.Repeat("a", maxMailbox-11) + "@example.com"}}, nil, false},
 		{"SUBMITTER text after the quote", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: `"a"b@example.com`}}, nil, false},
 		{"SUBMITTER open quote", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: `"a@example.com`}}, nil, false},
 		{"SUBMITTER general literal", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: "a@[x-tag:content]"}}, nil, true},
