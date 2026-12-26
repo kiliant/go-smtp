@@ -18,7 +18,9 @@ type Event struct {
 	MX string
 	// Address is the IP address and port involved, if any.
 	Address netip.AddrPort
-	// Cause is the failure the event reports, or nil.
+	// Cause is the failure the event reports, or nil. For EventAttempt it
+	// equals AttemptResult.Cause: nil means a server reply ended the attempt,
+	// not that the reply was positive.
 	Cause error
 
 	_ struct{}

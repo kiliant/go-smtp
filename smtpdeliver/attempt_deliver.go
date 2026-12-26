@@ -128,7 +128,8 @@ func (d *Deliverer) deliverDestination(ctx context.Context, request *Request, de
 				if kind == failureNone {
 					kind = failureOther // a 4yz reply
 				}
-				if out.callErr == nil {
+				// A received reply is kept even when the call then ends.
+				if out.callErr == nil || dec.reply != nil {
 					o.defer_(dec.index, dec.reply, dec.cause, attempt)
 				}
 			case dec.disposition == DispositionNotAttempted:

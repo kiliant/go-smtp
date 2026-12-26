@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	smtp "github.com/kiliant/go-smtp"
@@ -934,5 +935,530 @@ func TestReviewOpenFailsOnSecondCall(t *testing.T) {
 	out := res.Destinations[0].Recipients[0]
 	if out.Disposition != DispositionTemporary || out.Reply == nil || out.Reply.Code != 451 {
 		t.Errorf("outcome = %+v; the 451 from the first attempt stays the recipient's outcome", out)
+	}
+}
+
+// --- T29 review round 2 regressions -----------------------------------------
+
+func requireTLSRequest(e *engine) *Request {
+	return &Request{
+		MailOptions:  &smtp.MailOptions{Delivery: &smtp.DeliveryOptions{RequireTLS: true}},
+		Message:      e.source(testBody),
+		Destinations: oneDestination("example.com", "a@example.com"),
+	}
+}
+
+// secureMX makes both MX hosts of twoMX qualify for REQUIRETLS by DNSSEC.
+func secureMX(e *engine) {
+	a := mxs(10, "mx1.example.com", 20, "mx2.example.com")
+	a.Security = DNSSECSecure
+	e.dns.setMX("example.com", a, nil)
+}
+
+// A 2yz where 354 was expected accepts nothing: the content was never sent.
+func TestReview2NoDeliveryWithoutContent(t *testing.T) {
+	check := func(t *testing.T, e *engine, p1, p2 *fakePeer) {
+		t.Helper()
+		res, err := e.deliver(t, context.Background(), "a@example.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dr := res.Destinations[0]
+		if len(p1.delivered()) != 0 || len(p2.delivered()) != 1 || dispositions(dr) != "delivered" || dr.Recipients[0].Attempt != 1 {
+			t.Fatalf("result = %+v, mx1 %d, mx2 %d; the message must go to the MX that took the content", dr, len(p1.delivered()), len(p2.delivered()))
+		}
+		if at := dr.Attempts[0]; at.Stage != StageContent || !errors.Is(at.Cause, errUnexpectedDataReply) {
+			t.Errorf("attempt = %+v; want a content-stage failure", at)
+		}
+	}
+	t.Run("250 to the DATA command", func(t *testing.T) {
+		e, p1, p2 := twoMX(t, nil)
+		p1.dataCommand = "250 2.0.0 ok"
+		check(t, e, p1, p2)
+	})
+	t.Run("client one reply behind after a doubled MAIL reply", func(t *testing.T) {
+		e, p1, p2 := twoMX(t, nil)
+		p1.mail = func(string) string { return "250 ok\r\n250 ok" }
+		check(t, e, p1, p2)
+	})
+	for _, tc := range []struct {
+		reply string
+		want  Disposition
+	}{
+		{"554 5.5.1 no valid recipients", DispositionPermanent},
+		{"451 4.3.0 later", DispositionTemporary},
+	} {
+		t.Run(tc.reply+" to the DATA command", func(t *testing.T) {
+			e, p1, p2 := twoMX(t, nil)
+			p1.dataCommand, p2.dataCommand = tc.reply, tc.reply
+			res, err := e.deliver(t, context.Background(), "a@example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			dr := res.Destinations[0]
+			if out := dr.Recipients[0]; out.Disposition != tc.want || out.Reply == nil {
+				t.Errorf("outcome = %+v, want %s with the reply", out, tc.want)
+			}
+			if at := dr.Attempts[0]; at.Stage != StageContent || at.Cause != nil {
+				t.Errorf("attempt = %+v; a refused DATA command ends the content stage on a reply", at)
+			}
+		})
+	}
+}
+
+// Only 2yz, 4yz and 5yz decide once the content is complete.
+func TestReview2OddFinalReplyIsIndeterminate(t *testing.T) {
+	for _, tc := range []struct {
+		final string
+		want  Disposition
+	}{
+		{"354 go ahead\r\n250 2.0.0 queued", DispositionIndeterminate},
+		{"300 what", DispositionIndeterminate},
+		{"252 maybe", DispositionDelivered},
+	} {
+		t.Run(tc.final, func(t *testing.T) {
+			e, p1, p2 := twoMX(t, nil)
+			p1.data = func(string) string { return tc.final }
+			res, err := e.deliver(t, context.Background(), "a@example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out := res.Destinations[0].Recipients[0]; out.Disposition != tc.want || out.Attempt != 0 || out.Reply == nil {
+				t.Errorf("outcome = %+v, want %s from mx1", out, tc.want)
+			}
+			if p2.sessionCount() != 0 {
+				t.Error("a possibly accepted message was offered to another MX")
+			}
+		})
+	}
+}
+
+// A source may return its last bytes together with io.EOF. The content is
+// complete then too, so the reply after it is a final one.
+func TestReview2SourceEndingWithItsLastBytes(t *testing.T) {
+	e, p1, p2 := twoMX(t, nil)
+	p1.data = func(string) string { return "354 again" }
+	src := MessageSource{Open: func(context.Context, *OpenMessageOptions) (io.ReadCloser, error) {
+		return io.NopCloser(iotest.DataErrReader(strings.NewReader(testBody))), nil
+	}}
+	res, err := e.d.Deliver(context.Background(), &Request{Message: src, Destinations: oneDestination("example.com", "a@example.com")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := res.Destinations[0].Recipients[0]; out.Disposition != DispositionIndeterminate || p2.sessionCount() != 0 {
+		t.Errorf("outcome = %+v, mx2 sessions %d; mx1 has the whole message", out, p2.sessionCount())
+	}
+
+	// io.ReadFull, which BDAT chunking uses, hides an EOF that arrives with a
+	// full buffer. The chunk just read is then not the last one yet.
+	r := &sourceReader{r: iotest.DataErrReader(strings.NewReader("12345678"))}
+	if n, err := io.ReadFull(r, make([]byte, 8)); n != 8 || err != nil || r.complete() {
+		t.Errorf("ReadFull = %d, %v, complete %v; the end has not been reported", n, err, r.complete())
+	}
+	if n, err := io.ReadFull(r, make([]byte, 8)); n != 0 || err != io.EOF || !r.complete() {
+		t.Errorf("ReadFull = %d, %v, complete %v; want the end", n, err, r.complete())
+	}
+}
+
+func TestReview2BinaryMIME(t *testing.T) {
+	body := "Subject: hi\r\n\r\n\x00binary\n.\n" + strings.Repeat("x", 32<<10)
+	req := func(e *engine) *Request {
+		return &Request{
+			MailOptions:  &smtp.MailOptions{Transport: &smtp.TransportOptions{Body: smtp.BodyTypeBinaryMIME}},
+			Message:      e.source(body),
+			Destinations: oneDestination("example.com", "a@example.com"),
+		}
+	}
+	t.Run("is sent with BDAT", func(t *testing.T) {
+		e, p1, _ := twoMX(t, nil, "8BITMIME", "CHUNKING", "BINARYMIME")
+		res, err := e.d.Deliver(context.Background(), req(e), nil)
+		if err != nil || dispositions(res.Destinations[0]) != "delivered" {
+			t.Fatalf("result = %+v, %v", res, err)
+		}
+		if got := p1.delivered(); len(got) != 1 || got[0].body != body {
+			t.Errorf("mx1 received %d messages; want the exact octets once", len(got))
+		}
+	})
+	for _, ext := range [][]string{{"8BITMIME"}, {"8BITMIME", "BINARYMIME"}, {"8BITMIME", "CHUNKING"}} {
+		t.Run(fmt.Sprintf("only %v everywhere is permanent", ext), func(t *testing.T) {
+			e, p1, _ := twoMX(t, nil, ext...)
+			res, err := e.d.Deliver(context.Background(), req(e), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out := res.Destinations[0].Recipients[0]; out.Disposition != DispositionPermanent || out.Status.Raw != "5.6.3" {
+				t.Errorf("outcome = %+v, want permanent 5.6.3", out)
+			}
+			for _, l := range p1.received() {
+				if strings.HasPrefix(l, "MAIL") {
+					t.Errorf("sent %q to a server that cannot take the message", l)
+				}
+			}
+		})
+	}
+}
+
+func TestReview2DeclaredSizeAndUTF8Capability(t *testing.T) {
+	size := int64(len(testBody))
+	for _, tc := range []struct {
+		name      string
+		ext1      []string
+		ext2      []string
+		transport *smtp.TransportOptions
+		want      string
+		status    string
+		attempt   int
+	}{
+		{"too big everywhere", []string{"SIZE 5"}, []string{"SIZE 6"}, nil, "permanent-failure", "5.3.4", 1},
+		{"too big for the first only", []string{"SIZE 5"}, []string{"SIZE 100000"}, nil, "delivered", "", 1},
+		{"SIZE 0 states no maximum", []string{"SIZE 0"}, nil, nil, "delivered", "", 0},
+		{"SMTPUTF8 without 8BITMIME is unusable", []string{"SMTPUTF8"}, []string{"SMTPUTF8"}, &smtp.TransportOptions{SMTPUTF8: true}, "permanent-failure", "5.6.7", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, p1, p2 := twoMX(t, nil)
+			p1.ext, p2.ext = tc.ext1, tc.ext2
+			src := e.source(testBody)
+			src.Size = &size
+			res, err := e.d.Deliver(context.Background(), &Request{MailOptions: &smtp.MailOptions{Transport: tc.transport}, Message: src, Destinations: oneDestination("example.com", "a@example.com")}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out := res.Destinations[0].Recipients[0]; string(out.Disposition) != tc.want || out.Status.Raw != tc.status || out.Attempt != tc.attempt {
+				t.Errorf("outcome = %+v, want %s %s at attempt %d", out, tc.want, tc.status, tc.attempt)
+			}
+		})
+	}
+}
+
+// One recipient's unsupported parameter costs only that recipient this MX.
+func TestReview2UnsupportedRcptParameterIsPerRecipient(t *testing.T) {
+	for name, opts := range map[string]*smtp.RcptOptions{
+		"future parameter in Extra": {Extra: []smtp.Param{{Keyword: "X-NEW", Value: "1"}}},
+		"RRVS":                      {Delivery: &smtp.RecipientDeliveryOptions{RRVS: &smtp.RRVSOptions{Timestamp: "2026-01-01T00:00:00Z"}}},
+		"CONNEG":                    {Legacy: &smtp.RecipientLegacyOptions{ConNeg: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, p1, p2 := twoMX(t, nil, "PIPELINING")
+			p2.ext = []string{"X-NEW", "RRVS", "CONNEG"}
+			res, err := e.d.Deliver(context.Background(), &Request{Message: e.source(testBody), Destinations: []Destination{{Domain: "example.com", Recipients: []Recipient{
+				{Address: "a@example.com"}, {Address: "b@example.com", Options: opts}, {Address: "c@example.com"},
+			}}}}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dr := res.Destinations[0]
+			if dispositions(dr) != "delivered,delivered,delivered" || dr.Recipients[0].Attempt != 0 || dr.Recipients[1].Attempt != 1 || dr.Recipients[2].Attempt != 0 {
+				t.Fatalf("outcomes = %+v", dr.Recipients)
+			}
+			for addr, want := range map[string][2]int{"a@example.com": {1, 0}, "b@example.com": {0, 1}, "c@example.com": {1, 0}} {
+				if got := [2]int{countFor(p1.delivered(), addr), countFor(p2.delivered(), addr)}; got != want {
+					t.Errorf("%s copies at mx1, mx2 = %v, want %v", addr, got, want)
+				}
+			}
+			for _, l := range p1.received() {
+				if strings.Contains(l, "b@example.com") {
+					t.Errorf("mx1 was sent %q without advertising the parameter", l)
+				}
+			}
+		})
+	}
+	t.Run("alone and supported nowhere", func(t *testing.T) {
+		e, p1, _ := twoMX(t, nil)
+		res, err := e.d.Deliver(context.Background(), &Request{Message: e.source(testBody), Destinations: []Destination{{Domain: "example.com", Recipients: []Recipient{
+			{Address: "a@example.com", Options: &smtp.RcptOptions{Extra: []smtp.Param{{Keyword: "X-NEW"}}}},
+		}}}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dr := res.Destinations[0]
+		if out := dr.Recipients[0]; out.Disposition != DispositionTemporary || out.Cause == nil || out.Reply != nil {
+			t.Errorf("outcome = %+v", out)
+		}
+		if at := dr.Attempts[0]; at.Stage != StageRcpt || at.Cause == nil {
+			t.Errorf("attempt = %+v; no RCPT was sent, so no reply ended it", at)
+		}
+		if len(p1.delivered()) != 0 {
+			t.Error("content was sent without a recipient")
+		}
+	})
+}
+
+func TestReview2EndedCallKeepsReceivedFailures(t *testing.T) {
+	t.Run("4yz at RCPT, then the source fails", func(t *testing.T) {
+		e, p1, _ := twoMX(t, nil)
+		p1.rcpt = func(a string) string {
+			if a == "a@example.com" {
+				return "450 4.2.1 busy"
+			}
+			return "250 ok"
+		}
+		srcErr := errors.New("spool gone")
+		res, err := e.d.Deliver(context.Background(), &Request{Message: MessageSource{Open: func(context.Context, *OpenMessageOptions) (io.ReadCloser, error) { return nil, srcErr }}, Destinations: oneDestination("example.com", "a@example.com", "b@example.com")}, nil)
+		if !errors.Is(err, srcErr) {
+			t.Fatalf("err = %v", err)
+		}
+		dr := res.Destinations[0]
+		if out := dr.Recipients[0]; out.Disposition != DispositionTemporary || out.Reply == nil || out.Reply.Code != 450 || out.Attempt != 0 {
+			t.Errorf("a = %+v; its 450 decided it", out)
+		}
+		if out := dr.Recipients[1]; out.Disposition != DispositionNotAttempted {
+			t.Errorf("b = %+v; it got no content and no refusal", out)
+		}
+	})
+	t.Run("an attempt's own timeout, then the call is cancelled", func(t *testing.T) {
+		e, _, _ := twoMX(t, func(o *Options) { o.Timeouts.Connect = 50 * time.Millisecond })
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		e.d.dial = func(c context.Context, req *DialRequest) (net.Conn, error) {
+			if req.Address.Addr() == netip.MustParseAddr("192.0.2.2") {
+				cancel()
+				return nil, c.Err()
+			}
+			<-c.Done()
+			return nil, c.Err()
+		}
+		res, err := e.deliver(t, ctx, "a@example.com")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v", err)
+		}
+		if out := res.Destinations[0].Recipients[0]; out.Disposition != DispositionTemporary || out.Attempt != 0 || !errors.Is(out.Cause, context.DeadlineExceeded) {
+			t.Errorf("outcome = %+v; mx1 timed out before the call was cancelled", out)
+		}
+	})
+}
+
+// REQUIRETLS becomes a permanent failure only when every candidate failed on
+// a requirement (RFC 8689 §4.2.1).
+func TestReview2RequireTLSClassification(t *testing.T) {
+	pki := newTestPKI(t)
+	cert := pki.leaf(t, "mx1.example.com", []string{"mx1.example.com", "mx2.example.com"}, false).tlsCert()
+	trust := func(o *Options) { o.TLSConfig = &tls.Config{RootCAs: pki.roots} }
+	for _, tc := range []struct {
+		name  string
+		setup func(e *engine, p1, p2 *fakePeer)
+		want  Disposition
+		stage AttemptStage
+	}{
+		{"5yz to the EHLO after STARTTLS", func(e *engine, p1, p2 *fakePeer) {
+			for _, p := range []*fakePeer{p1, p2} {
+				p.cert = &cert
+				p.ehlo = func(tlsActive bool) string {
+					if tlsActive {
+						return "554 5.3.2 not now"
+					}
+					return ""
+				}
+			}
+		}, DispositionTemporary, StageHello},
+		{"5yz to STARTTLS itself", func(e *engine, p1, p2 *fakePeer) {
+			p1.startTLS, p2.startTLS = "554 5.5.1 no", "554 5.5.1 no"
+		}, DispositionPermanent, StageTLS},
+		{"connection lost in the handshake", func(e *engine, p1, p2 *fakePeer) {
+			p1.dropInHandshake, p2.dropInHandshake = true, true
+		}, DispositionTemporary, StageTLS},
+		{"no STARTTLS at one, the other unreachable", func(e *engine, p1, p2 *fakePeer) {
+			p1.ext = nil
+			delete(e.net.peers, netip.MustParseAddrPort("192.0.2.2:25"))
+		}, DispositionTemporary, StageTLS},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, p1, p2 := twoMX(t, trust, "STARTTLS")
+			secureMX(e)
+			tc.setup(e, p1, p2)
+			res, err := e.d.Deliver(context.Background(), requireTLSRequest(e), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dr := res.Destinations[0]
+			if out := dr.Recipients[0]; out.Disposition != tc.want {
+				t.Errorf("outcome = %+v, want %s", out, tc.want)
+			}
+			if at := dr.Attempts[0]; at.Stage != tc.stage {
+				t.Errorf("attempt = %+v, want stage %s", at, tc.stage)
+			}
+		})
+	}
+}
+
+// smtpclient wraps the 421 that closes a session; it is still a reply.
+func TestReview2EHLO421IsAReply(t *testing.T) {
+	e, p1, p2 := twoMX(t, nil)
+	p1.ehlo = func(bool) string { return "421 4.3.2 shutting down" }
+	p2.ehlo = p1.ehlo
+	res, err := e.deliver(t, context.Background(), "a@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dr := res.Destinations[0]
+	if out := dr.Recipients[0]; out.Disposition != DispositionTemporary || out.Reply == nil || out.Reply.Code != 421 || out.Reply.Command != "EHLO" {
+		t.Errorf("outcome = %+v, want the 421 to EHLO", out)
+	}
+	if at := dr.Attempts[0]; at.Stage != StageHello || at.Cause != nil {
+		t.Errorf("attempt = %+v; it ended on a reply", at)
+	}
+}
+
+func TestReview2UnaccountableRcptHasACause(t *testing.T) {
+	e, p1, p2 := twoMX(t, nil)
+	p1.rcpt = func(string) string { return "252 hmm" }
+	p2.rcpt = p1.rcpt
+	res, err := e.deliver(t, context.Background(), "a@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dr := res.Destinations[0]
+	if out := dr.Recipients[0]; out.Disposition != DispositionTemporary || !errors.Is(out.Cause, errUnexpectedRcptReply) || out.Reply == nil || out.Reply.Code != 252 {
+		t.Errorf("outcome = %+v; a positive reply does not explain a failure by itself", out)
+	}
+	if !errors.Is(dr.Attempts[0].Cause, errUnexpectedRcptReply) {
+		t.Errorf("attempt = %+v; this side ended it", dr.Attempts[0])
+	}
+}
+
+func TestReview2QuotedLocalPart(t *testing.T) {
+	for addr, ok := range map[string]bool{
+		`"john doe"@example.com`:   true,
+		`"a\" b"@example.com`:      true,
+		`john doe@example.com`:     false,
+		`"john" doe@example.com`:   false,
+		`"a>b"@example.com`:        false,
+		"\"a\\\r\nb\"@example.com": false,
+	} {
+		e, p1, _ := twoMX(t, nil)
+		res, err := e.deliver(t, context.Background(), addr)
+		if (err == nil) != ok {
+			t.Errorf("%q: err = %v, want accepted %v", addr, err, ok)
+			continue
+		}
+		if ok && (dispositions(res.Destinations[0]) != "delivered" || countFor(p1.delivered(), addr) != 1) {
+			t.Errorf("%q: result = %+v", addr, res.Destinations[0])
+		}
+	}
+}
+
+// TestRequestRulesMatchClient holds request validation to smtpclient's own
+// rules: whatever smtpclient would refuse at every server, Deliver refuses
+// before any I/O, and what it can send, Deliver accepts.
+func TestRequestRulesMatchClient(t *testing.T) {
+	dsn := func(d smtp.DSNRcptOptions) *smtp.RcptOptions {
+		return &smtp.RcptOptions{Delivery: &smtp.RecipientDeliveryOptions{DSN: &d}}
+	}
+	rrvs := func(r smtp.RRVSOptions) *smtp.RcptOptions {
+		return &smtp.RcptOptions{Delivery: &smtp.RecipientDeliveryOptions{RRVS: &r}}
+	}
+	delivery := func(d smtp.DeliveryOptions) *smtp.MailOptions { return &smtp.MailOptions{Delivery: &d} }
+	envid := &smtp.DeliveryOptions{DSN: &smtp.DSNMailOptions{EnvelopeID: "x@host.example"}}
+	negative := int64(-1)
+	cases := []struct {
+		name string
+		mail *smtp.MailOptions
+		rcpt *smtp.RcptOptions
+		ok   bool
+	}{
+		{"NOTIFY list", nil, dsn(smtp.DSNRcptOptions{Notify: []smtp.DSNNotify{"FAILURE", "delay"}}), true},
+		{"NOTIFY future value", nil, dsn(smtp.DSNRcptOptions{Notify: []smtp.DSNNotify{"X-LATER"}}), true},
+		{"NOTIFY NEVER with another", nil, dsn(smtp.DSNRcptOptions{Notify: []smtp.DSNNotify{"NEVER", "FAILURE"}}), false},
+		{"NOTIFY duplicate", nil, dsn(smtp.DSNRcptOptions{Notify: []smtp.DSNNotify{"DELAY", "delay"}}), false},
+		{"NOTIFY empty value", nil, dsn(smtp.DSNRcptOptions{Notify: []smtp.DSNNotify{""}}), false},
+		{"NOTIFY with a space", nil, dsn(smtp.DSNRcptOptions{Notify: []smtp.DSNNotify{"A B"}}), false},
+		{"ORCPT", nil, dsn(smtp.DSNRcptOptions{OriginalType: "rfc822", Original: "a+b@example.com"}), true},
+		{"ORCPT without type", nil, dsn(smtp.DSNRcptOptions{Original: "a@example.com"}), false},
+		{"ORCPT type not an atom", nil, dsn(smtp.DSNRcptOptions{OriginalType: "rfc 822", Original: "a@example.com"}), false},
+		{"RRVS", nil, rrvs(smtp.RRVSOptions{Timestamp: "2026-01-01T00:00:00Z", Disposition: "c"}), true},
+		{"RRVS bad timestamp", nil, rrvs(smtp.RRVSOptions{Timestamp: "yesterday"}), false},
+		{"RRVS bad disposition", nil, rrvs(smtp.RRVSOptions{Timestamp: "2026-01-01T00:00:00Z", Disposition: "X"}), false},
+		{"RCPT Extra", nil, &smtp.RcptOptions{Extra: []smtp.Param{{Keyword: "X-NEW", Value: "1"}}}, true},
+		{"SIZE negative", &smtp.MailOptions{Transport: &smtp.TransportOptions{Size: &negative}}, nil, false},
+		{"BY notify in the past", delivery(smtp.DeliveryOptions{DeliverBy: &smtp.DeliverByOptions{Seconds: -5, Mode: "n"}}), nil, true},
+		{"BY return in the past", delivery(smtp.DeliveryOptions{DeliverBy: &smtp.DeliverByOptions{Seconds: 0, Mode: "R"}}), nil, false},
+		{"BY without mode", delivery(smtp.DeliveryOptions{DeliverBy: &smtp.DeliverByOptions{Seconds: 5}}), nil, false},
+		{"BY too long", delivery(smtp.DeliveryOptions{DeliverBy: &smtp.DeliverByOptions{Seconds: 1e9, Mode: "R"}}), nil, false},
+		{"HOLDFOR", delivery(smtp.DeliveryOptions{FutureRelease: &smtp.FutureReleaseOptions{HoldForSeconds: 60}}), nil, true},
+		{"HOLDFOR negative", delivery(smtp.DeliveryOptions{FutureRelease: &smtp.FutureReleaseOptions{HoldForSeconds: -1}}), nil, false},
+		{"HOLDFOR and HOLDUNTIL", delivery(smtp.DeliveryOptions{FutureRelease: &smtp.FutureReleaseOptions{HoldForSeconds: 1, HoldUntil: "2026-12-27T00:00:00Z"}}), nil, false},
+		{"HOLDUNTIL malformed", delivery(smtp.DeliveryOptions{FutureRelease: &smtp.FutureReleaseOptions{HoldUntil: "soon"}}), nil, false},
+		{"FUTURERELEASE empty", delivery(smtp.DeliveryOptions{FutureRelease: &smtp.FutureReleaseOptions{}}), nil, false},
+		{"MT-PRIORITY", delivery(smtp.DeliveryOptions{MTPriority: "-3"}), nil, true},
+		{"MT-PRIORITY not a number", delivery(smtp.DeliveryOptions{MTPriority: "+-3"}), nil, false},
+		{"SOLICIT", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Solicit: "net.example:ADV,org.example:X"}}, nil, true},
+		{"SOLICIT empty keyword", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Solicit: "a,,b"}}, nil, false},
+		{"SOLICIT bad character", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Solicit: "a/b"}}, nil, false},
+		{"MTRK", &smtp.MailOptions{Delivery: envid, Legacy: &smtp.LegacyOptions{TransitID: "YWJj:60"}}, nil, true},
+		{"MTRK without ENVID", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{TransitID: "YWJj"}}, nil, false},
+		{"MTRK bad timeout", &smtp.MailOptions{Delivery: envid, Legacy: &smtp.LegacyOptions{TransitID: "YWJj:x"}}, nil, false},
+		{"SUBMITTER", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: "a@example.com"}}, nil, true},
+		{"SUBMITTER not a mailbox", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: "nobody"}}, nil, false},
+	}
+	everything := []string{
+		"8BITMIME", "SIZE", "DSN", "RRVS", "DELIVERBY", "FUTURERELEASE 86400 2030-01-01T00:00:00Z",
+		"MT-PRIORITY", "NO-SOLICITING", "MTRK", "SUBMITTER", "X-NEW",
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			p := newFakePeer(t, everything...)
+			p.start()
+			conn, err := net.Dial("tcp", p.ln.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := smtpclient.NewClient(ctx, conn, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			clientErr := client.Mail(ctx, "sender@sender.test", tc.mail, nil)
+			if clientErr == nil {
+				clientErr = client.Rcpt(ctx, "a@example.com", tc.rcpt, nil)
+			}
+			if (clientErr == nil) != tc.ok {
+				t.Fatalf("smtpclient: %v, want accepted %v; the case is wrong or the client's rules changed", clientErr, tc.ok)
+			}
+
+			e, p1, p2 := twoMX(t, nil, everything...)
+			res, err := e.d.Deliver(ctx, &Request{
+				EnvelopeFrom: "sender@sender.test",
+				MailOptions:  tc.mail,
+				Message:      e.source(testBody),
+				Destinations: []Destination{{Domain: "example.com", Recipients: []Recipient{{Address: "a@example.com", Options: tc.rcpt}}}},
+			}, nil)
+			if !tc.ok {
+				if err == nil || len(e.dns.queried()) != 0 || p1.sessionCount()+p2.sessionCount() != 0 {
+					t.Errorf("Deliver = %+v, %v; want a call error before any I/O", res, err)
+				}
+				return
+			}
+			if err != nil || dispositions(res.Destinations[0]) != "delivered" {
+				t.Errorf("Deliver = %+v, %v; want delivered", res, err)
+			}
+		})
+	}
+}
+
+func TestReview2ReservedAndOversizeRequests(t *testing.T) {
+	size := int64(1)
+	long := strings.Repeat("x", maxCommandText+1)
+	for name, req := range map[string]*Request{
+		"REQUIRETLS in Extra":      {MailOptions: &smtp.MailOptions{Extra: []smtp.Param{{Keyword: "requiretls"}}}},
+		"SMTPUTF8 in Extra":        {MailOptions: &smtp.MailOptions{Extra: []smtp.Param{{Keyword: "SMTPUTF8"}}}},
+		"BODY in Extra":            {MailOptions: &smtp.MailOptions{Extra: []smtp.Param{{Keyword: "BODY", Value: "BINARYMIME"}}}},
+		"SIZE in Extra":            {MailOptions: &smtp.MailOptions{Extra: []smtp.Param{{Keyword: "SIZE", Value: "1"}}}},
+		"FUTURERELEASE for a DSN":  {MailOptions: &smtp.MailOptions{Delivery: &smtp.DeliveryOptions{FutureRelease: &smtp.FutureReleaseOptions{HoldForSeconds: 1}}}},
+		"oversize MAIL parameter":  {MailOptions: &smtp.MailOptions{Extra: []smtp.Param{{Keyword: "X", Value: long}}}},
+		"oversize sender":          {EnvelopeFrom: long},
+		"oversize recipient":       {Destinations: oneDestination("example.com", long)},
+		"oversize RCPT parameters": {Destinations: []Destination{{Domain: "example.com", Recipients: []Recipient{{Address: "a@example.com", Options: &smtp.RcptOptions{Delivery: &smtp.RecipientDeliveryOptions{DSN: &smtp.DSNRcptOptions{OriginalType: "rfc822", Original: long}}}}}}}},
+		"Size disagreement":        {Message: MessageSource{Size: &size}, MailOptions: &smtp.MailOptions{Transport: &smtp.TransportOptions{Size: new(int64)}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _, _ := twoMX(t, nil, "SMTPUTF8", "8BITMIME", "FUTURERELEASE 86400 2030-01-01T00:00:00Z")
+			req.Message.Open = e.source(testBody).Open
+			if req.Destinations == nil {
+				req.Destinations = oneDestination("example.com", "a@example.com")
+			}
+			if _, err := e.d.Deliver(context.Background(), req, nil); err == nil || len(e.dns.queried()) != 0 {
+				t.Errorf("Deliver err = %v after %d lookups; want a call error before any I/O", err, len(e.dns.queried()))
+			}
+		})
 	}
 }

@@ -17,12 +17,21 @@ import (
 //
 // Callers constructing a Request literal must use keyed fields.
 type Request struct {
-	// EnvelopeFrom is the RFC 5321 §4.1.1.2 reverse-path. Empty sends the null
-	// reverse-path "<>".
+	// EnvelopeFrom is the RFC 5321 §4.1.1.2 reverse-path, without angle
+	// brackets. Empty sends the null reverse-path "<>". A path that is not
+	// ASCII needs MailOptions.Transport.SMTPUTF8 (RFC 6531 §3.2).
 	EnvelopeFrom string
 	// MailOptions carries MAIL FROM parameters (RFC 5321 §4.1.1.2). It is
-	// cloned per attempt. Its Transport.Size, if set, must agree with
+	// never modified. Its Transport.Size, if set, must agree with
 	// Message.Size.
+	//
+	// Not every MX host supports every parameter. SIZE (RFC 1870) and the DSN
+	// parameters (RFC 3461) are left out for a server that does not advertise
+	// them. Any other parameter a server does not advertise is never sent to
+	// it: the attempt on that server fails and the next candidate is tried.
+	//
+	// Extra must not set SIZE, BODY, SMTPUTF8 or REQUIRETLS. These decide
+	// which servers may receive the message, so they have typed fields.
 	MailOptions *smtp.MailOptions
 	// Message supplies the content, opened afresh for every transfer attempt.
 	Message MessageSource
@@ -59,10 +68,15 @@ type Destination struct {
 //
 // Callers constructing a Recipient literal must use keyed fields.
 type Recipient struct {
-	// Address is the forward-path mailbox, sent in RCPT TO.
+	// Address is the forward-path mailbox sent in RCPT TO, without angle
+	// brackets. An address that is not ASCII needs
+	// MailOptions.Transport.SMTPUTF8 (RFC 6531 §3.2).
 	Address string
-	// Options carries RCPT TO parameters (RFC 5321 §4.1.1.3). It is cloned
-	// per attempt.
+	// Options carries RCPT TO parameters (RFC 5321 §4.1.1.3). It is never
+	// modified. The DSN parameters (RFC 3461) are left out for a server that
+	// does not advertise DSN. Any other parameter a server does not advertise
+	// is never sent to it: this recipient alone fails on that server and
+	// stays pending for the next candidate.
 	Options *smtp.RcptOptions
 
 	_ struct{}
@@ -135,10 +149,8 @@ func (d *Deliverer) validateRequest(request *Request) ([]destination, error) {
 	if err := validatePath("EnvelopeFrom", request.EnvelopeFrom, smtpUTF8, true); err != nil {
 		return nil, err
 	}
-	if request.MailOptions != nil {
-		if err := validateParams("MailOptions.Extra", request.MailOptions.Extra); err != nil {
-			return nil, err
-		}
+	if err := validateMailOptions(request.EnvelopeFrom, request.MailOptions); err != nil {
+		return nil, err
 	}
 	if len(request.Destinations) == 0 {
 		return nil, errors.New("smtpdeliver: Request has no destinations")
@@ -168,10 +180,8 @@ func (d *Deliverer) validateRequest(request *Request) ([]destination, error) {
 			if err := validatePath(where, rcpt.Address, smtpUTF8, false); err != nil {
 				return nil, err
 			}
-			if rcpt.Options != nil {
-				if err := validateParams(where+".Options.Extra", rcpt.Options.Extra); err != nil {
-					return nil, err
-				}
+			if err := validateRcptOptions(where, rcpt.Address, rcpt.Options); err != nil {
+				return nil, err
 			}
 		}
 		out = append(out, destination{domain: domain, recipients: append([]Recipient(nil), dest.Recipients...)})
@@ -213,8 +223,9 @@ func normalizeDomain(name string) (string, error) {
 }
 
 // validatePath rejects addresses no SMTP command can carry: framing
-// characters that would end or split a path (RFC 5321 §4.1.2) and, without
-// SMTPUTF8 requested, non-ASCII (RFC 6531 §3.2). Doing this before any I/O
+// characters that would end or split a path, a space outside a quoted-string
+// (RFC 5321 §4.1.2) and, without SMTPUTF8 requested, non-ASCII (RFC 6531
+// §3.2). Doing this before any I/O
 // keeps one malformed recipient from failing every candidate as if the
 // servers were at fault.
 func validatePath(where, path string, smtpUTF8, allowEmpty bool) error {
@@ -224,9 +235,18 @@ func validatePath(where, path string, smtpUTF8, allowEmpty bool) error {
 		}
 		return fmt.Errorf("smtpdeliver: %s is empty", where)
 	}
+	quoted := false
 	for i := 0; i < len(path); i++ {
-		switch c := path[i]; {
-		case c < 0x20 || c == 0x7f || c == ' ' || c == '<' || c == '>':
+		c := path[i]
+		if quoted && c == '\\' && i+1 < len(path) && path[i+1] >= 0x20 && path[i+1] < 0x7f && path[i+1] != '<' && path[i+1] != '>' {
+			i++ // quoted-pairSMTP
+			continue
+		}
+		if c == '"' {
+			quoted = !quoted
+		}
+		switch {
+		case c < 0x20 || c == 0x7f || c == ' ' && !quoted || c == '<' || c == '>':
 			return fmt.Errorf("smtpdeliver: %s %q contains %q, which cannot appear in an SMTP path (RFC 5321 §4.1.2)", where, path, c)
 		case c >= 0x80 && !smtpUTF8:
 			return fmt.Errorf("smtpdeliver: %s %q is not ASCII; set MailOptions.Transport.SMTPUTF8 (RFC 6531 §3.2)", where, path)

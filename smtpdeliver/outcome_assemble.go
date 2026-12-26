@@ -1,7 +1,6 @@
 package smtpdeliver
 
 import (
-	"context"
 	"errors"
 
 	smtp "github.com/kiliant/go-smtp"
@@ -115,7 +114,9 @@ func (o *destinationOutcomes) exhaust(t exhaustionTally) {
 func (o *destinationOutcomes) stopPending(cause error) {
 	for _, i := range o.pending() {
 		last := o.last[i]
-		if last.attempt >= 0 && (last.reply != nil || (last.cause != nil && !isContextError(last.cause))) {
+		// The engine records no failure caused by the call's own ending, so a
+		// context error here is an earlier attempt's own timeout.
+		if last.attempt >= 0 && (last.reply != nil || last.cause != nil) {
 			o.finish(i, DispositionTemporary, last.reply, smtp.EnhancedCode{}, last.cause, last.attempt)
 			continue
 		}
@@ -123,16 +124,13 @@ func (o *destinationOutcomes) stopPending(cause error) {
 	}
 }
 
-func isContextError(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-}
-
 // exhaustionTally counts how a destination's candidates failed.
 //
 // RFC 8689 §4.2.1 makes a REQUIRETLS message undeliverable, and so
 // permanently failed, when no MX host can meet its requirements. RFC 6531
 // §3.5 and RFC 6152 §3 likewise leave a message needing SMTPUTF8 or 8-bit
-// transport undeliverable when no MX supports it. Either verdict needs every
+// transport undeliverable when no MX supports it, as RFC 1870 does one larger
+// than every MX accepts. Either verdict needs every
 // failure to be of that kind: one candidate that failed for an unrelated
 // reason (a refused connection, a 4yz, a network error) or that met the
 // REQUIRETLS requirements leaves the ordinary temporary outcome.
@@ -180,5 +178,5 @@ func (t exhaustionTally) verdict() (bool, smtp.EnhancedCode, error) {
 
 var (
 	errRequireTLSExhausted = errors.New("smtpdeliver: no MX host meets the REQUIRETLS requirements (RFC 8689 §4.2.1)")
-	errCapabilityExhausted = errors.New("smtpdeliver: no MX host supports an extension the message requires")
+	errCapabilityExhausted = errors.New("smtpdeliver: no MX host can take the message: a required extension is missing or it is too large")
 )
