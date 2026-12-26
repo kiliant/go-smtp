@@ -324,7 +324,7 @@ func (r *recordingBackend) backend() *Backend {
 				r.recipients = append(r.recipients, recipient)
 				return nil, nil
 			},
-			Data: func(_ context.Context, reader io.Reader, _ *DataOptions) (smtp.DataResult, error) {
+			Data: func(_ context.Context, reader io.Reader, _ *DataOptions) (*DataResult, error) {
 				data, err := io.ReadAll(reader)
 				if err != nil {
 					return nil, err
@@ -344,7 +344,7 @@ func (r *recordingBackend) backend() *Backend {
 						result[i].Recipient = recipients[i]
 					}
 				}
-				return result, nil
+				return &DataResult{Recipients: result}, nil
 			},
 			Reset: func(context.Context, ResetReason, *ResetOptions) {},
 			Close: func(context.Context, *CloseOptions) {},

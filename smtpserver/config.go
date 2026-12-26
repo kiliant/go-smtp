@@ -3,6 +3,7 @@ package smtpserver
 import (
 	"errors"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -101,6 +102,9 @@ func validateAuthMechanisms(field string, mechanisms []string) []string {
 				problems = append(problems, field+" contains an invalid mechanism at index "+strconv.Itoa(i))
 				break
 			}
+		}
+		if !slices.Contains(defaultAuthMechanismsAfterTLS, name) {
+			problems = append(problems, field+" contains "+strconv.Quote(name)+", which is not implemented")
 		}
 		if seen[name] {
 			problems = append(problems, field+" contains duplicate mechanism "+name)

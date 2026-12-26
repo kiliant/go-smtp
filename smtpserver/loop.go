@@ -27,12 +27,50 @@ type commandLoop struct {
 	readDeadline func() time.Time
 	execute      commandExecutor
 	readError    commandReadErrorHandler
+	// interrupt makes a pending read fail. announceClose tells the peer that
+	// the server ends the connection. Both serve shutdown and may be nil.
+	interrupt     func()
+	announceClose func() error
+}
+
+// interruptInterval is how often a pending read is interrupted again. The read
+// may set its own deadline just after the first interruption.
+const interruptInterval = 10 * time.Millisecond
+
+// readCommand reads the next command. It gives up when ctx is cancelled, so that
+// a shutdown does not wait for a peer that has nothing to send.
+func (loop *commandLoop) readCommand(ctx context.Context, deadline time.Time) (smtpwire.Command, error) {
+	if loop.interrupt != nil {
+		done := make(chan struct{})
+		defer close(done)
+		stop := context.AfterFunc(ctx, func() {
+			for {
+				loop.interrupt()
+				select {
+				case <-done:
+					return
+				case <-time.After(interruptInterval):
+				}
+			}
+		})
+		defer stop()
+	}
+	return loop.reader.ReadCommand(deadline, loop.limits)
+}
+
+// shutdown ends the session between two commands. A command that arrived
+// together with the cancellation is not executed: 421 answers it.
+func (loop *commandLoop) shutdown(cause error) error {
+	if loop.announceClose == nil {
+		return cause
+	}
+	return errors.Join(cause, loop.announceClose())
 }
 
 func (loop *commandLoop) run(ctx context.Context) error {
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return loop.shutdown(err)
 		}
 		// A non-empty decoder buffer proves that the next command can be read
 		// without blocking. Otherwise flush every pending reply first. This is
@@ -46,7 +84,10 @@ func (loop *commandLoop) run(ctx context.Context) error {
 		if loop.readDeadline != nil {
 			deadline = loop.readDeadline()
 		}
-		command, err := loop.reader.ReadCommand(deadline, loop.limits)
+		command, err := loop.readCommand(ctx, deadline)
+		if cancelled := ctx.Err(); cancelled != nil {
+			return loop.shutdown(cancelled)
+		}
 		if errors.Is(err, io.EOF) {
 			return nil
 		}

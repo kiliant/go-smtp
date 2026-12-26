@@ -207,7 +207,7 @@ func (s *commandSession) parameterExtensionMap() map[smtp.Extension]string {
 }
 
 func (s *commandSession) extensionCapabilityDescriptors() []capabilityDescriptor {
-	descriptors := make([]capabilityDescriptor, 0, len(s.backend.ParameterExtensions)+2)
+	descriptors := make([]capabilityDescriptor, 0, len(s.backend.ParameterExtensions)+3)
 	for _, declared := range s.backend.ParameterExtensions {
 		declared := declared
 		modes := modeSetBoth
@@ -232,6 +232,10 @@ func (s *commandSession) extensionCapabilityDescriptors() []capabilityDescriptor
 		})
 	}
 	descriptors = append(descriptors, capabilityDescriptor{
+		keyword:   smtp.ExtETRN,
+		modes:     modeSetSMTP,
+		available: func(capabilityContext) bool { return s.backend.ETRN != nil },
+	}, capabilityDescriptor{
 		keyword:         smtp.ExtATRN,
 		requiresBackend: backendATRN,
 		modes:           modeSetSMTP,

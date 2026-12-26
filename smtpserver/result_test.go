@@ -102,12 +102,13 @@ func (l *errorLog) record(event ErrorEvent) {
 	l.errors = append(l.errors, event.Err)
 }
 
-func (l *errorLog) contract() int {
+// count returns how many reported errors wrap target.
+func (l *errorLog) count(target error) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	count := 0
 	for _, err := range l.errors {
-		if errors.Is(err, errSuccessReplyContract) {
+		if errors.Is(err, target) {
 			count++
 		}
 	}
@@ -138,7 +139,9 @@ func TestSuccessReplies(t *testing.T) {
 			reply: &SuccessReply{Code: 259, Enhanced: class2, Lines: []string{"new"}},
 			want:  []string{"259 2.1.5 new"},
 		},
-		{name: "refusal", reply: &SuccessReply{Code: 550, Lines: []string{"no"}}, defect: true},
+		{name: "refusal", reply: &SuccessReply{Code: 550, Lines: []string{"no"}}, want: []string{"451 4.3.0 Temporary server failure"}, defect: true},
+		{name: "temporary refusal", reply: &SuccessReply{Code: 450, Lines: []string{"no"}}, want: []string{"451 4.3.0 Temporary server failure"}, defect: true},
+		{name: "escape sequence", reply: &SuccessReply{Code: 250, Lines: []string{"\x1b[2J"}}, defect: true},
 		{name: "intermediate code", reply: &SuccessReply{Code: 354, Lines: []string{"go on"}}, defect: true},
 		{name: "no code", reply: &SuccessReply{Lines: []string{"ok"}}, defect: true},
 		{name: "impossible code", reply: &SuccessReply{Code: 299, Lines: []string{"ok"}}, defect: true},
@@ -149,6 +152,7 @@ func TestSuccessReplies(t *testing.T) {
 		{
 			name:   "enhanced code of another class",
 			reply:  &SuccessReply{Code: 250, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 1, Detail: 1}, Lines: []string{"ok"}},
+			want:   []string{"250 2.0.0 ok"},
 			defect: true,
 		},
 	}
@@ -172,7 +176,7 @@ func TestSuccessReplies(t *testing.T) {
 				}
 				// The session is still in step with the peer.
 				harness.wantCommand("NOOP", 250)
-				if got := log.contract() == 1; got != test.defect {
+				if got := log.count(errSuccessReplyContract) == 1; got != test.defect {
 					t.Errorf("reported as a backend defect = %t, want %t", got, test.defect)
 				}
 			})
@@ -246,10 +250,46 @@ func TestStandardSuccessCodes(t *testing.T) {
 	harness.wantCommand("body\r\n.", 250)
 }
 
-// TestUnusableReplyKeepsTheRecipient checks that a defect in the reply does
-// not turn an accepted recipient into a refused one: the backend counts it and
-// would return one LMTP result too many.
+// TestUnusableReplyKeepsTheRecipient checks that a reply that cannot be sent does
+// not turn an accepted recipient into a refused one.
 func TestUnusableReplyKeepsTheRecipient(t *testing.T) {
+	harness := startWithRcptReply(t, &SuccessReply{Code: 250, Lines: []string{"a\nb"}})
+	harness.wantCommand("RCPT TO:<a@example.test>", 250)
+	harness.wantCommand("RCPT TO:<b@example.test>", 250)
+	harness.wantCommand("DATA", 354)
+	harness.wantCommand("body\r\n.", 250)
+	if code, _ := readTestReplyDetails(t, harness.reader); code != 250 {
+		t.Errorf("second LMTP result = %d, want 250", code)
+	}
+}
+
+// TestRefusalInASuccessReplyRefuses checks that a backend that put its refusal
+// in the wrong place, say "550 mailbox owner has changed" (RFC 7293), does not
+// receive the message.
+func TestRefusalInASuccessReplyRefuses(t *testing.T) {
+	harness := startWithRcptReply(t, &SuccessReply{Code: 550, Lines: []string{"no"}})
+	harness.wantCommand("RCPT TO:<a@example.test>", 451)
+	harness.wantCommand("DATA", 503)
+
+	session := extensionTestSession()
+	session.Mail = func(context.Context, string, *smtp.MailOptions, *MailOptions) (*MailResult, error) {
+		return &MailResult{Reply: &SuccessReply{Code: 550, Lines: []string{"no"}}}, nil
+	}
+	var reasons []ResetReason
+	session.Reset = func(_ context.Context, reason ResetReason, _ *ResetOptions) { reasons = append(reasons, reason) }
+	harness = newRawTestServer(t, ModeSMTP, backendForSession(session), nil)
+	harness.wantCommand("EHLO client.example", 250)
+	harness.wantCommand("MAIL FROM:<sender@example.test>", 451)
+	harness.wantCommand("RCPT TO:<a@example.test>", 503)
+	if len(reasons) != 1 || reasons[0] != ResetFailed {
+		t.Errorf("Reset reasons %q, want one %q", reasons, ResetFailed)
+	}
+}
+
+// startWithRcptReply starts an LMTP server whose backend records every recipient
+// and answers with reply, and opens a transaction.
+func startWithRcptReply(t *testing.T, reply *SuccessReply) *rawTestServer {
+	t.Helper()
 	backend := &recordingBackend{mode: ModeLMTP}
 	wrapped := backend.backend()
 	newSession := wrapped.NewSession
@@ -260,20 +300,14 @@ func TestUnusableReplyKeepsTheRecipient(t *testing.T) {
 			if _, err := rcpt(ctx, path, params, opts); err != nil {
 				return nil, err
 			}
-			return &RcptResult{Reply: &SuccessReply{Code: 550, Lines: []string{"contradiction"}}}, nil
+			return &RcptResult{Reply: reply}, nil
 		}
 		return session, err
 	}
 	harness := newRawTestServer(t, ModeLMTP, wrapped, nil)
 	harness.wantCommand("LHLO client.example", 250)
 	harness.wantCommand("MAIL FROM:<sender@example.test>", 250)
-	harness.wantCommand("RCPT TO:<a@example.test>", 250)
-	harness.wantCommand("RCPT TO:<b@example.test>", 250)
-	harness.wantCommand("DATA", 354)
-	harness.wantCommand("body\r\n.", 250)
-	if code, _ := readTestReplyDetails(t, harness.reader); code != 250 {
-		t.Errorf("second LMTP result = %d, want 250", code)
-	}
+	return harness
 }
 
 func TestResetReasonNames(t *testing.T) {

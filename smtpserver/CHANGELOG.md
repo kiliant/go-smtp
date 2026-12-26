@@ -42,6 +42,17 @@ v0.x; the changes make room for everything that has to be additive afterwards.
   }}, nil
   ```
 
+- **Breaking exported API change (pre-v1):** `Session.Data` returns a struct
+  that holds the results, so that something about the whole message can be added
+  later. A nil result with a nil error stays a defect:
+
+  ```go
+  // before
+  return smtp.DataResult{{Code: 250, Text: "OK"}}, nil
+  // after
+  return &smtpserver.DataResult{Recipients: smtp.DataResult{{Code: 250, Text: "OK"}}}, nil
+  ```
+
 - **Breaking exported API change (pre-v1):** `RcptOptions.SuccessLines` is
   removed. Return the whole reply, including its first line:
 
@@ -60,6 +71,15 @@ v0.x; the changes make room for everything that has to be additive afterwards.
   printed them with `%d`, must change.
 - **Breaking exported API change (pre-v1):** exported structs can no longer be
   compared with `==` or used as map keys.
+- **Breaking exported API change (pre-v1):** `NewServer` returns an error for an
+  `AUTH` mechanism name it does not implement. Before, it was ignored.
+- The framework reads `Session` once, when `NewSession` returns. Before, some
+  later changes took effect and others did not.
+- A 421 returned by a backend closes the connection after the reply (RFC 5321
+  §3.8). Before, the session went on.
+- `Verify` and `Expand` no longer receive the `SMTPUTF8` parameter as part of the
+  address. It is in their options, and a result with UTF-8 is answered 252 when
+  the client did not give it (RFC 6531 §3.7.4.2).
 - `VRFY` with nothing to report is answered 252, not 250 (RFC 5321 §3.5.3). An
   `EXPN` without a result is 252 instead of 250 "No members", and `HELP` without
   a result points to RFC 5321.
@@ -75,9 +95,25 @@ v0.x; the changes make room for everything that has to be additive afterwards.
   that cannot be sent is reported to `ErrorLog` and replaced by the default.
 - **Exported API:** added `ConnInfo.HelloName`, the name the client gave in its
   latest `HELO`, `EHLO` or `LHLO`.
+- **Exported API:** added `DataResult`, `VerifyOptions.SMTPUTF8` and
+  `ExpandOptions.SMTPUTF8`.
+- `ETRN` is advertised in SMTP mode when `Session.ETRN` is set. Clients that look
+  for the keyword, `smtpclient` among them, did not use it before.
 
 ### Fixed
 
+- **A refusal with several lines of text no longer drops the connection.** The
+  peer got no reply at all, and after `DATA` it could not tell whether the
+  message had been accepted. This hit every backend that passed on a multi-line
+  reply from another server. The same happened with a code such as 571.
+- An error with a 2yz or 3yz code is answered 451. Before, it was sent as it was,
+  so a failed login could be answered 235.
+- On shutdown, idle connections get 421 and are closed at once. Before, they were
+  dropped without a word when the context of `Shutdown` expired.
+- `SCRAMKeys.Result.Failure` is sent only after the client has proved the
+  password. Before, anyone could learn that an account was disabled.
+- The cause in `smtp.Error.Err`, and an error from `NewSession`, reach
+  `ErrorLog`.
 - `ENVID` and `ORCPT` with characters that are not printable US-ASCII are
   answered 501 (RFC 3461 §§4.2 and 4.4), and so is a `SOLICIT` value outside the
   RFC 3865 grammar. A backend that passed them on had the message refused by the

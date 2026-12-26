@@ -258,9 +258,9 @@ func (b *mailmaxTestBackend) backend() *Backend {
 				return nil, b.mailError
 			},
 			Rcpt: func(context.Context, string, *smtp.RcptOptions, *RcptOptions) (*RcptResult, error) { return nil, nil },
-			Data: func(_ context.Context, r io.Reader, _ *DataOptions) (smtp.DataResult, error) {
+			Data: func(_ context.Context, r io.Reader, _ *DataOptions) (*DataResult, error) {
 				_, err := io.Copy(io.Discard, r)
-				return smtp.DataResult{{Command: "DATA", Code: 250, Text: "OK"}}, err
+				return &DataResult{Recipients: smtp.DataResult{{Command: "DATA", Code: 250, Text: "OK"}}}, err
 			},
 			Reset: func(_ context.Context, reason ResetReason, _ *ResetOptions) {
 				b.mu.Lock()

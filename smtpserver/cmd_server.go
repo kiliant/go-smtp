@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -159,12 +160,12 @@ func (s *Server) serveConnection(ctx context.Context, cancel context.CancelFunc,
 	backendSession, err := s.backend.NewSession(commandCtx, connInfo, nil)
 	stop()
 	if err != nil {
-		s.writeGreetingError(transport, err)
+		s.writeGreetingError(transport, err, connInfo)
 		return
 	}
 	if err := validateSession(backendSession); err != nil {
 		s.reportError(err, connInfo)
-		s.writeGreetingError(transport, &smtp.Error{Code: 421, Text: "Service not available"})
+		s.writeGreetingError(transport, &smtp.Error{Code: 421, Text: "Service not available"}, connInfo)
 		if backendSession != nil && backendSession.Close != nil {
 			cleanupCtx, cleanupStop := context.WithTimeout(context.Background(), s.timeouts.command)
 			backendSession.Close(cleanupCtx, nil)
@@ -175,7 +176,7 @@ func (s *Server) serveConnection(ctx context.Context, cancel context.CancelFunc,
 	if s.requireAuth && !s.authReachable(backendSession, tlsState) {
 		contractErr := fmt.Errorf("%w: RequireAuth has no compatible Session verifier", errBackendAuthContract)
 		s.reportError(contractErr, connInfo)
-		s.writeGreetingError(transport, &smtp.Error{Code: 421, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 3, Detail: 0}, Text: "Service not available"})
+		s.writeGreetingError(transport, &smtp.Error{Code: 421, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 3, Detail: 0}, Text: "Service not available"}, connInfo)
 		cleanupCtx, cleanupStop := context.WithTimeout(context.Background(), s.timeouts.command)
 		backendSession.Close(cleanupCtx, nil)
 		cleanupStop()
@@ -202,10 +203,17 @@ func (s *Server) serveConnection(ctx context.Context, cancel context.CancelFunc,
 	}
 }
 
-func (s *Server) writeGreetingError(conn net.Conn, err error) {
-	reply := errorReply("greeting", err, 421, "Service not available")
+// farewellTimeout bounds a last reply before the connection is closed. The peer
+// may no longer be reading.
+const farewellTimeout = 5 * time.Second
+
+func (s *Server) writeGreetingError(conn net.Conn, err error, info *ConnInfo) {
+	reply, cause := errorReply(err, 421, "Service not available")
+	if cause != nil {
+		s.reportError(fmt.Errorf("smtpserver: new session: %w", cause), info)
+	}
 	reply.context = smtpwire.ReplyContextGreeting
-	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_ = conn.SetWriteDeadline(time.Now().Add(farewellTimeout))
 	_ = encodeWireReply(conn, reply)
 }
 
@@ -227,16 +235,18 @@ func newCommandSession(server *Server, ctx context.Context, raw, transport net.C
 	reader := smtpwire.NewLineReader(transport)
 	writer := bufio.NewWriter(transport)
 	effectiveMaxTransactions := server.maxTransactions
-	effectiveBackend := backend
+	// The copy keeps later changes by the backend from taking effect halfway and
+	// unchecked.
+	backendCopy := *backend
+	backendCopy.ParameterExtensions = slices.Clone(backend.ParameterExtensions)
+	effectiveBackend := &backendCopy
 	if backend.Limits != nil {
-		backendCopy := *backend
 		limitsCopy := *backend.Limits
 		if limitsCopy.MailMax != 0 && int(limitsCopy.MailMax) < effectiveMaxTransactions {
 			effectiveMaxTransactions = int(limitsCopy.MailMax)
 		}
 		limitsCopy.MailMax = uint32(effectiveMaxTransactions)
 		backendCopy.Limits = &limitsCopy
-		effectiveBackend = &backendCopy
 	}
 	session := &commandSession{
 		server:          server,
@@ -264,6 +274,10 @@ func newCommandSession(server *Server, ctx context.Context, raw, transport net.C
 		readDeadline: func() time.Time { return session.deadline(server.timeouts.command) },
 		execute:      session.execute,
 		readError:    session.handleCommandReadError,
+		interrupt: func() {
+			_ = session.transport.SetReadDeadline(time.Unix(1, 0))
+		},
+		announceClose: session.announceClose,
 	}
 	return session
 }

@@ -48,7 +48,9 @@ needs can be added later.
    `ErrorLog`. The backend's nil error already accepted the command. Answering
    451 instead would leave the peer believing in a refusal: it would send the
    message again to a recipient who gets it anyway, and in LMTP the backend
-   would return one result more than the peer expects.
+   would return one result more than the peer expects. A 4yz or 5yz code is the
+   exception and is answered 451: the backend meant to refuse, and accepting for
+   it could deliver, say, to the new owner of an address (RFC 7293).
 3. **`RcptOptions.SuccessLines` is gone.** It was an options struct used as an
    output; `RcptResult.Reply` replaces it.
 4. **`ResetReason` is string-backed**, so a backend can log a reason that is
@@ -57,6 +59,27 @@ needs can be added later.
    `LHLO`. It is a function, like `TLSState`, because the value changes.
 6. **No exported struct is comparable.** One that is could never gain a slice,
    map or function field.
+
+The api-guardian review of the complete surface added the following. **They and
+the 451 rule in point 2 were not part of the approval on 2026-12-26 and await
+the human's.**
+
+7. **`Session.Data` returns `(*DataResult, error)`**, a struct holding the
+   `smtp.DataResult` slice of §2b. A slice of recipient results has no place for
+   anything about the message as a whole. A nil result stays a defect here.
+8. **A refusal is always answered.** Text with several lines, the form
+   `smtpclient` returns, used to end the connection without a reply, and so did a
+   code outside the RFC 5321 grammar. Now each line is sent, characters a reply
+   may not contain become `?`, and a code that is no refusal becomes 451. The
+   cause in `smtp.Error.Err` goes to `ErrorLog`.
+9. **421 from a backend closes the connection** after the reply, as RFC 5321
+   defines it. It is the only way for a backend to end a session.
+10. **`Session` is read once**, when `NewSession` returns. Before, it depended on
+    `Limits` whether a later change took effect.
+11. **`VRFY` and `EXPN` split off `SMTPUTF8`** (RFC 6531 §3.7.4.2) and pass it in
+    their options. A result with UTF-8 is answered 252 2.6.8 without it.
+12. **`NewServer` refuses unknown `AUTH` mechanism names.** Allowing one later is
+    additive; refusing one later is not.
 
 ### Revision 4 (2026-08-04) — what changed and why
 
@@ -575,7 +598,7 @@ type Session struct {
 	//
 	// The result cardinality is exact and mode-dependent; see §2b. It is
 	// never collapsed, summarised or reordered by the framework.
-	Data func(ctx context.Context, r io.Reader, opts *DataOptions) (smtp.DataResult, error)
+	Data func(ctx context.Context, r io.Reader, opts *DataOptions) (*DataResult, error)
 
 	// Reset is REQUIRED. It releases whatever transaction state Mail and
 	// Rcpt allocated, and is called on EVERY path that abandons or
@@ -996,6 +1019,9 @@ They answer different questions and are mutually exclusive:
 statement, and revision 2 conflated them: the check is `len(result) == 1` in SMTP
 mode and `len(result) == N` in LMTP mode, evaluated against the mode, not against
 zero.
+
+Since revision 5 the slice sits in `smtpserver.DataResult.Recipients`; the rules
+above are about that slice.
 
 A backend that wants to reject the message says so *in* the `DataResult`, with a
 `5xx` and an enhanced code. `error` is not a rejection channel.

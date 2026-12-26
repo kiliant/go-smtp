@@ -29,6 +29,17 @@ type notComparable [0]func()
 // required when any authentication verifier is non-nil. Other fields are
 // optional; nil means the corresponding capability is unavailable.
 //
+// The framework reads the struct once, when NewSession returns, and works with a
+// copy. Changing a field later has no effect.
+//
+// A callback refuses with an *smtp.Error, whose Text may have several lines.
+// Data alone refuses in its result, because recipients can differ; an error from
+// it means that the outcome is not known and is answered 451. Reply text is printable US-ASCII; other characters are replaced by "?". Code
+// 421 ends the connection once the reply is sent, followed by Reset, if a
+// transaction is open, and Close. An error without a 4yz or 5yz code is answered
+// with a temporary failure. A cause in smtp.Error.Err, or an error that is not
+// an *smtp.Error, goes to ServerOptions.ErrorLog and never to the peer.
+//
 // Callers constructing a Session literal must use keyed fields.
 type Session struct {
 	// Mail receives the parsed RFC 5321 reverse-path. reversePath is empty for
@@ -43,8 +54,10 @@ type Session struct {
 	// Data receives transparent message content through an io.Reader. DATA
 	// streams live from the peer; BDAT is read from the completed bounded
 	// spool. The result cardinality is one for SMTP and one per accepted RCPT,
-	// in issue order including duplicates, for RFC 2033 LMTP.
-	Data func(ctx context.Context, r io.Reader, opts *DataOptions) (smtp.DataResult, error)
+	// in issue order including duplicates, for RFC 2033 LMTP. Unlike in the
+	// other callbacks, a nil result with a nil error is a defect, answered 451:
+	// taking responsibility for a message must be explicit.
+	Data func(ctx context.Context, r io.Reader, opts *DataOptions) (*DataResult, error)
 	// Reset releases transaction state for every lifecycle path. It cannot
 	// change the already-determined protocol outcome and therefore returns
 	// no error.
@@ -78,8 +91,9 @@ type Session struct {
 	Expand func(ctx context.Context, list string, opts *ExpandOptions) (*ExpandResult, error)
 	// Help implements RFC 5321 HELP when non-nil.
 	Help func(ctx context.Context, topic string, opts *HelpOptions) (*HelpResult, error)
-	// ETRN implements RFC 1985 ETRN when non-nil. A nil result and a nil error
-	// confirm that queuing for the domain was started.
+	// ETRN implements RFC 1985 ETRN when non-nil, and advertises it in SMTP
+	// mode. A nil result and a nil error confirm that queuing for the domain
+	// was started.
 	ETRN func(ctx context.Context, domain string, opts *ETRNOptions) (*ETRNResult, error)
 	// ATRN implements RFC 2645 On-Demand Mail Relay when non-nil. The
 	// framework validates and authorizes the request through this callback,
@@ -91,7 +105,8 @@ type Session struct {
 	// are carried entirely by MAIL/RCPT parameters. Unknown parameters remain
 	// available through smtp.MailOptions.Extra and smtp.RcptOptions.Extra, so a
 	// backend can enable a future parameter extension before this framework
-	// models it with typed fields.
+	// models it with typed fields. A keyword accepted here stays accepted, and
+	// its parameters stay in Extra, when a later version models it.
 	ParameterExtensions []ParameterExtension
 	// Limits declares the RFC 9422 LIMITS capability. Nil omits it while the
 	// server's transaction bound remains enforced. For a non-nil value, the
@@ -144,7 +159,8 @@ type ATRNResult struct {
 type ResetReason string
 
 const (
-	// ResetExplicit follows RFC 5321 RSET.
+	// ResetExplicit follows RFC 5321 RSET, or HELO, EHLO or LHLO, which reset
+	// a transaction as well.
 	ResetExplicit ResetReason = "explicit"
 	// ResetNewMail precedes RFC 5321 MAIL replacing an open transaction.
 	ResetNewMail ResetReason = "new-mail"
@@ -173,7 +189,8 @@ const (
 //
 // Callers constructing a Credentials literal must use keyed fields.
 type Credentials struct {
-	// Mechanism is the open SASL mechanism name, for example "PLAIN".
+	// Mechanism is the open SASL mechanism name, for example "PLAIN". Refuse a
+	// name you do not know: a later version may add one with other fields.
 	Mechanism string
 	// AuthenticationID is the SASL identity that proved the credential.
 	AuthenticationID string
@@ -268,7 +285,9 @@ type SCRAMKeys struct {
 	StoredKey []byte
 	// ServerKey is the stored SCRAM ServerKey.
 	ServerKey []byte
-	// Result remains inert until proof verification and CommitAuth.
+	// Result remains inert until proof verification and CommitAuth. A Failure
+	// in it, such as a disabled account, is sent only to a client that proved
+	// the password. Without key material it is sent at once.
 	Result AuthResult
 
 	_ struct{}
@@ -348,6 +367,11 @@ type CommitAuthOptions struct {
 // VerifyOptions controls one RFC 5321 Session.Verify call. Nil means defaults.
 // Callers constructing a VerifyOptions literal must use keyed fields.
 type VerifyOptions struct {
+	// SMTPUTF8 reports that the client accepts UTF-8 in the reply to this
+	// command (RFC 6531 §3.7.4.2). Without it the framework answers a result
+	// that contains UTF-8 with 252.
+	SMTPUTF8 bool
+
 	_ struct{}
 	_ notComparable
 }
@@ -355,6 +379,11 @@ type VerifyOptions struct {
 // ExpandOptions controls one RFC 5321 Session.Expand call. Nil means defaults.
 // Callers constructing an ExpandOptions literal must use keyed fields.
 type ExpandOptions struct {
+	// SMTPUTF8 reports that the client accepts UTF-8 in the reply to this
+	// command (RFC 6531 §3.7.4.2). Without it the framework answers a result
+	// that contains UTF-8 with 252.
+	SMTPUTF8 bool
+
 	_ struct{}
 	_ notComparable
 }

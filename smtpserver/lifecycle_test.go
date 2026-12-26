@@ -109,7 +109,7 @@ func lifecycleTestSession(events *[]string) *Session {
 			return nil, nil
 		},
 		Rcpt: func(context.Context, string, *smtp.RcptOptions, *RcptOptions) (*RcptResult, error) { return nil, nil },
-		Data: func(context.Context, io.Reader, *DataOptions) (smtp.DataResult, error) { return nil, nil },
+		Data: func(context.Context, io.Reader, *DataOptions) (*DataResult, error) { return nil, nil },
 		Reset: func(_ context.Context, reason ResetReason, _ *ResetOptions) {
 			record("reset:" + string(reason))
 		},

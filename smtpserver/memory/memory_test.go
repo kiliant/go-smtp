@@ -173,7 +173,7 @@ func driveTestTransaction(conn net.Conn, backend *smtpserver.Backend, mode smtps
 			if dataErr != nil {
 				return dataErr
 			}
-			for i, item := range result {
+			for i, item := range result.Recipients {
 				if mode == smtpserver.ModeLMTP && item.Recipient != recipients[i] {
 					return fmt.Errorf("memory test driver: recipient order mismatch")
 				}
