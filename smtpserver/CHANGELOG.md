@@ -109,8 +109,13 @@ v0.x; the changes make room for everything that has to be additive afterwards.
 - An error with a 2yz or 3yz code is answered 451. Before, it was sent as it was,
   so a failed login could be answered 235.
 - UTF-8 in a reply is sent only where RFC 6531 §3.7.4 permits it.
-- On shutdown, connections between commands get 421 and are closed at once. Before, they were
-  dropped without a word when the context of `Shutdown` expired.
+- On shutdown, connections between commands get 421 and are closed at once.
+  Before, they were dropped without a word when the context of `Shutdown`
+  expired.
+- **`Shutdown` lets running commands finish.** It used to cancel their contexts at
+  once, so a message whose transfer was complete could be answered 451 and sent
+  again. Now that happens only when the context of `Shutdown` expires. Cancelling
+  the context of `Serve` still cancels handlers at once.
 - `SCRAMKeys.Result.Failure` is sent only after the client has proved the
   password. Before, anyone could learn that an account was disabled.
 - The cause in `smtp.Error.Err`, and an error from `NewSession`, reach

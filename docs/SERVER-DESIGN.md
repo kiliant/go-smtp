@@ -60,9 +60,8 @@ needs can be added later.
 6. **No exported struct is comparable.** One that is could never gain a slice,
    map or function field.
 
-The api-guardian review of the complete surface added the following. **They and
-the 451 rule in point 2 were not part of the approval on 2026-12-26 and await
-the human's.**
+The api-guardian review of the complete surface added the following. The human
+approved them, together with the 451 rule in point 2, later on 2026-12-26.
 
 7. **`Session.Data` returns `(*DataResult, error)`**, a struct holding the
    `smtp.DataResult` slice of §2b. A slice of recipient results has no place for
@@ -82,6 +81,11 @@ the human's.**
     their options. A result with UTF-8 is answered 252 2.6.8 without it.
 12. **`NewServer` refuses unknown `AUTH` mechanism names.** Allowing one later is
     additive; refusing one later is not.
+13. **`Shutdown` lets running commands finish** until its context expires. §4 used
+    to promise this in one place and immediate cancellation in another. Immediate
+    cancellation answered 451 for messages that were already stored or passed on,
+    so the peer sent them again. Backends rely on the default, so it cannot change
+    after v1; another mode could be added to `ShutdownOptions`.
 
 ### Revision 4 (2026-08-04) — what changed and why
 
@@ -1555,7 +1559,7 @@ The honest contract, which is what the framework provides:
 | Signal | Promise |
 |---|---|
 | **per-command deadline** | every backend call receives a `ctx` with a deadline derived from the stage timeout. This is the bound that actually holds |
-| **server shutdown** | cancels immediately and unconditionally. The framework owns this signal and does not need the socket to observe it |
+| **server shutdown** | a running handler may finish. Its context is cancelled when the context of `Shutdown` expires, or when the context of `Serve` is cancelled. The framework owns this signal and does not need the socket to observe it |
 | **peer disconnect** | **best-effort.** Detected at the next network operation — writing the reply, or the next read. A backend blocked without I/O learns about it when it returns |
 
 The alternative — a separate read pump, or a platform-specific connection watcher
@@ -1574,11 +1578,12 @@ SMTP has no command abort, so cancelling an in-flight command poisons the
 connection — the same rule as the client, in reverse. The framework closes rather
 than attempting to resynchronise.
 
-Graceful shutdown sends `421` at the next protocol-legal point and closes. A
-`421` mid-`DATA` is legal and is the correct answer to a shutdown during a large
-message; the framework must not wait for a 200 MiB upload to finish before
-exiting. `Server.Shutdown(ctx)` mirrors `net/http`: stop accepting, let in-flight
-transactions finish until `ctx` expires, then force-close.
+Graceful shutdown sends `421` at the next protocol-legal point and closes.
+`Server.Shutdown(ctx)` mirrors `net/http`: stop accepting, let running commands
+finish until `ctx` expires, then cancel their handlers and force-close. A
+connection between two commands ends at once, also inside a transaction, because
+the peer has not been promised anything yet. A 200 MiB upload is waited for no
+longer than `ctx` allows.
 
 ---
 

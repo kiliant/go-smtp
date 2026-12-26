@@ -27,6 +27,9 @@ type ServeOptions struct {
 // Serve accepts connections from the listener supplied to NewServer and
 // serves RFC 5321 SMTP or RFC 2033 LMTP until ctx is cancelled, the listener
 // is closed, or an accept fails. Only one Serve call may run for a Server.
+//
+// Cancelling ctx also cancels the handlers that are running. Use Shutdown to let
+// them finish.
 func (s *Server) Serve(ctx context.Context, opts *ServeOptions) error {
 	_ = opts
 	if ctx == nil {
@@ -62,13 +65,14 @@ func (s *Server) Serve(ctx context.Context, opts *ServeOptions) error {
 		}
 		connectionCtx, cancel := context.WithCancel(ctx)
 		source := connectionSourceForAddr(conn.RemoteAddr())
-		if !s.connections.register(conn, cancel, source) {
+		running, stop := context.WithCancel(connectionCtx)
+		if !s.connections.register(conn, stop, cancel, source) {
 			cancel()
 			writeConnectionLimit(conn)
 			_ = conn.Close()
 			continue
 		}
-		go s.serveConnection(connectionCtx, cancel, conn)
+		go s.serveConnection(connectionCtx, running, cancel, conn)
 	}
 }
 
@@ -129,7 +133,10 @@ func (h *connectionHello) get() string {
 	return h.name
 }
 
-func (s *Server) serveConnection(ctx context.Context, cancel context.CancelFunc, raw net.Conn) {
+// serveConnection runs handlers with ctx. The context running, derived from it,
+// ends with Shutdown: it covers everything that no message depends on, which is
+// the connection setup and the wait for the next command.
+func (s *Server) serveConnection(ctx, running context.Context, cancel context.CancelFunc, raw net.Conn) {
 	defer cancel()
 	defer s.connections.unregister(raw)
 	defer raw.Close()
@@ -137,7 +144,7 @@ func (s *Server) serveConnection(ctx context.Context, cancel context.CancelFunc,
 	transport := raw
 	tlsState := &connectionTLSState{}
 	if s.implicitTLS {
-		handshakeCtx, stop := context.WithTimeout(ctx, s.timeouts.command)
+		handshakeCtx, stop := context.WithTimeout(running, s.timeouts.command)
 		conn, err := handshakeTLS(handshakeCtx, raw, s.tlsConfig, nil, nil)
 		stop()
 		if err != nil {
@@ -156,7 +163,7 @@ func (s *Server) serveConnection(ctx context.Context, cancel context.CancelFunc,
 		TLSState:   tlsState.get,
 		HelloName:  hello.get,
 	}
-	commandCtx, stop := context.WithTimeout(ctx, s.timeouts.command)
+	commandCtx, stop := context.WithTimeout(running, s.timeouts.command)
 	backendSession, err := s.backend.NewSession(commandCtx, connInfo, nil)
 	stop()
 	if err != nil {
@@ -198,7 +205,7 @@ func (s *Server) serveConnection(ctx context.Context, cancel context.CancelFunc,
 		s.reportError(err, connInfo)
 		return
 	}
-	if err := connection.loop.run(ctx); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, net.ErrClosed) {
+	if err := connection.loop.run(running); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, net.ErrClosed) {
 		s.reportError(err, connInfo)
 	}
 }

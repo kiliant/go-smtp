@@ -14,7 +14,7 @@ func TestConnectionRegistryShutdownCancelsAndWaits(t *testing.T) {
 	defer server.Close()
 	defer client.Close()
 	connectionContext, cancel := context.WithCancel(context.Background())
-	if !registry.register(server, cancel, unknownConnectionSource) {
+	if !registry.register(server, cancel, cancel, unknownConnectionSource) {
 		t.Fatal("initial registration refused")
 	}
 
@@ -34,7 +34,7 @@ func TestConnectionRegistryShutdownCancelsAndWaits(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if registry.register(client, func() {}, unknownConnectionSource) {
+	if registry.register(client, func() {}, func() {}, unknownConnectionSource) {
 		t.Fatal("registration succeeded after shutdown began")
 	}
 }
@@ -43,7 +43,7 @@ func TestConnectionRegistryShutdownDeadlineForceCloses(t *testing.T) {
 	registry := newConnectionRegistry(1000, 32)
 	server, client := net.Pipe()
 	defer client.Close()
-	if !registry.register(server, func() {}, unknownConnectionSource) {
+	if !registry.register(server, func() {}, func() {}, unknownConnectionSource) {
 		t.Fatal("registration refused")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
@@ -65,7 +65,7 @@ func TestConnectionRegistriesAreInstanceScoped(t *testing.T) {
 	secondServer, secondClient := net.Pipe()
 	defer firstClient.Close()
 	defer secondClient.Close()
-	if !first.register(firstServer, func() {}, unknownConnectionSource) || !second.register(secondServer, func() {}, unknownConnectionSource) {
+	if !first.register(firstServer, func() {}, func() {}, unknownConnectionSource) || !second.register(secondServer, func() {}, func() {}, unknownConnectionSource) {
 		t.Fatal("registration refused")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -99,14 +99,14 @@ func TestConnectionRegistryEnforcesInstanceLimit(t *testing.T) {
 	defer firstClient.Close()
 	defer secondServer.Close()
 	defer secondClient.Close()
-	if !registry.register(firstServer, func() {}, unknownConnectionSource) {
+	if !registry.register(firstServer, func() {}, func() {}, unknownConnectionSource) {
 		t.Fatal("first registration refused")
 	}
-	if registry.register(secondServer, func() {}, unknownConnectionSource) {
+	if registry.register(secondServer, func() {}, func() {}, unknownConnectionSource) {
 		t.Fatal("second registration exceeded the instance limit")
 	}
 	registry.unregister(firstServer)
-	if !registry.register(secondServer, func() {}, unknownConnectionSource) {
+	if !registry.register(secondServer, func() {}, func() {}, unknownConnectionSource) {
 		t.Fatal("registration remained blocked after release")
 	}
 	registry.unregister(secondServer)

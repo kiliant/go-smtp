@@ -21,9 +21,11 @@ type notComparable [0]func()
 // safe for concurrent use.
 //
 // Each blocking handler receives a context with a per-command deadline.
-// Shutdown cancels it immediately. Peer disconnect cancellation is best-effort:
-// a handler blocked without I/O learns of it when it returns and the framework
-// performs the next network operation.
+// Shutdown lets a running handler finish, and cancels its context only when
+// Shutdown's own context expires; the context of NewSession is cancelled at once.
+// Peer disconnect cancellation is best-effort: a handler blocked without I/O
+// learns of it when it returns and the framework performs the next network
+// operation.
 //
 // Mail, Rcpt, Data, Reset and Close are required. CommitAuth is additionally
 // required when any authentication verifier is non-nil. Other fields are
