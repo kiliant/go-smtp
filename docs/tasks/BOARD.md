@@ -98,7 +98,7 @@ owner:
 | [T27](T27-mta-sts.md) | D03 — MTA-STS parsers, fetch, cache state machine | M7 | T25 | `smtpdeliver/mtasts_*.go` | client-core |
 | [T28](T28-dane.md) | D04 — DANE TLSA validation, TLS decision table | M7 | T25, T27 | `smtpdeliver/{dane,tls}_*.go` | client-core + api-guardian |
 | [T29](T29-delivery-engine.md) | D05 — attempt engine, replay, outcome classification | M7 | T24, T26, T28 | `smtpdeliver/{attempt,outcome}_*.go` | client-core + api-guardian |
-| [T30](T30-delivery-hardening.md) | D06 — delivery fuzzing, adversarial fixtures, interop | M7 | T26–T29 | `smtpdeliver/**/*_fuzz_test.go`, `smtpdeliver/testdata/**`, `interop/delivery/**` | fuzz-hardening + interop-harness |
+| [T30](T30-delivery-hardening.md) | D06 — delivery fuzzing, adversarial fixtures, interop | M7 | T26–T29 | `smtpdeliver/**/*_fuzz_test.go`, `smtpdeliver/hardening_test.go`, `smtpdeliver/testdata/**`, `interop/delivery/**`; fixes in `smtpdeliver/**` for what its tests find; the `New(nil)` exception in `docs/API-STABILITY.md` | fuzz-hardening + interop-harness |
 | [T31](T31-delivery-release.md) | D07 — `smtpdeliver` API review, docs, root minor release | M7 | T30 | `smtpdeliver` docs and examples, `CHANGELOG.md` release section, delivery rows of `docs/RFC-COVERAGE.md`, release | docs-release + api-guardian |
 
 **`docs/SERVER-DESIGN.md` is approved** (revision 4, 2026-08-04) and **every

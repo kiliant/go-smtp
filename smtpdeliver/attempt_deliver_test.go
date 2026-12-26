@@ -1460,6 +1460,7 @@ func TestRequestRulesMatchClient(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			p := newFakePeer(t, everything...)
+			p.start()
 			conn, err := net.Dial("tcp", p.ln.Addr().String())
 			if err != nil {
 				t.Fatal(err)

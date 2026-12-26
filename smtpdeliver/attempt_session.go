@@ -124,9 +124,7 @@ func (d *Deliverer) runAttempt(ctx context.Context, in attemptInput) attemptOutc
 		received := receivedReply(err)
 		if received == nil {
 			out.record.Cause = err
-		}
-		if ctxErr := contextEnded(ctx); ctxErr != nil {
-			out.callErr = ctxErr
+			out.callErr = contextEnded(ctx)
 		}
 		for _, i := range in.indices {
 			dec := recipientDecision{index: i, disposition: DispositionTemporary, cause: err}
@@ -496,8 +494,11 @@ func (d *Deliverer) applyContentResult(ctx context.Context, out attemptOutcome, 
 			out.kind = failureOther
 		}
 	}
-	if ctxErr := contextEnded(ctx); ctxErr != nil && err != nil {
-		out.callErr = ctxErr
+	// A received reply decides its recipients even when the deadline passes
+	// right after it. If others are still pending, the caller's loop ends the
+	// call before the next candidate.
+	if err != nil && received == nil {
+		out.callErr = contextEnded(ctx)
 	}
 	return out
 }

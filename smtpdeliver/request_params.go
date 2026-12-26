@@ -104,7 +104,7 @@ func validateRcptOptions(where, address string, opts *smtp.RcptOptions) error {
 			texts = append(texts, d.DSN.OriginalType, d.DSN.Original)
 		}
 		if r := d.RRVS; r != nil {
-			if _, err := time.Parse(time.RFC3339, r.Timestamp); err != nil {
+			if !isDateTime(r.Timestamp) {
 				return fmt.Errorf("smtpdeliver: %s.Options.Delivery.RRVS.Timestamp %q is not an RFC 3339 date-time (RFC 7293)", where, r.Timestamp)
 			}
 			switch strings.ToUpper(r.Disposition) {
@@ -188,11 +188,29 @@ func validateFutureRelease(from string, f *smtp.FutureReleaseOptions) error {
 		return fmt.Errorf("negative HoldForSeconds %d", f.HoldForSeconds)
 	}
 	if f.HoldUntil != "" {
-		if _, err := time.Parse(time.RFC3339, f.HoldUntil); err != nil {
+		if !isDateTime(f.HoldUntil) {
 			return fmt.Errorf("value %q of HoldUntil is not an RFC 3339 date-time", f.HoldUntil)
 		}
 	}
 	return nil
+}
+
+// isDateTime reports whether s is an RFC 3339 §5.6 date-time that is still one
+// after conversion to UTC, the form smtpclient sends. time.Parse alone also
+// takes a one-digit hour, a comma before the fraction and offsets such as
+// +24:00.
+func isDateTime(s string) bool {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil || len(s) < len("2006-01-02T15:04:05Z") || s[13] != ':' || strings.Contains(s, ",") {
+		return false
+	}
+	if !strings.HasSuffix(s, "Z") {
+		if offset := s[len(s)-len("07:00"):]; offset[:2] > "23" || offset[3:] > "59" {
+			return false
+		}
+	}
+	year := t.UTC().Year()
+	return year >= 0 && year <= 9999
 }
 
 func validateMTPriority(p smtp.MTPriority) error {
@@ -284,6 +302,8 @@ func isMailbox(s string) bool {
 
 // isAddressLiteral reports whether s is the inside of an RFC 5321 §4.1.3
 // address-literal: IPv4, "IPv6:" and an address, or another tag and content.
+// A quotation mark is legal there, but smtpclient reads it as the start of a
+// quoted string and refuses the mailbox.
 func isAddressLiteral(s string) bool {
 	tag, content, tagged := strings.Cut(s, ":")
 	if !tagged || strings.EqualFold(tag, "IPv6") {
@@ -299,7 +319,7 @@ func isAddressLiteral(s string) bool {
 		}
 	}
 	for i := 0; i < len(content); i++ {
-		if c := content[i]; c < 0x21 || c > 0x7e || c == '[' || c == ']' || c == '\\' || c == '<' || c == '>' {
+		if c := content[i]; c < 0x21 || c > 0x7e || strings.IndexByte(`"[]\<>`, c) >= 0 {
 			return false
 		}
 	}

@@ -154,6 +154,33 @@ prerequisite for adding a server. Verify the bytes with `xxd` after editing —
 this is the one fixture in the tree where an editor silently normalising a source
 file would make the test assert nothing while still passing.
 
+## Delivery scenarios
+
+`interop/delivery/` drives `smtpdeliver` against the same servers. DNS is faked
+and SMTP is real: a scripted resolver hands out MX hosts, addresses, TXT and
+TLSA records, and the `Dial` hook maps each address to a container's host port.
+
+```bash
+go test -count=1 -race -tags=interop ./interop/delivery
+```
+
+| Scenario | Servers | What it proves |
+|---|---|---|
+| First MX refuses connections | go-smtp | failover, one copy |
+| First MX fails DANE | Postfix, then Exim | failover between two real servers: nothing at Postfix, one copy at Exim |
+| Mixed RCPT outcomes | Exim | a refused recipient does not cost the accepted one |
+| One recipient deferred | go-smtp, then Exim | only the deferred recipient is offered to the second MX |
+| DANE-EE, matching and wrong record | Postfix | TLSA matching against a certificate this repository did not make |
+| MTA-STS `enforce`: match, policy for another MX, certificate for another name | Postfix | both enforcement checks |
+
+Every scenario counts the copies in the server's own store, and waits past the
+first one so that a late duplicate is seen. Exim verifies the sender and routes
+only the local part `interop`, so scenarios using it send from that mailbox.
+
+`go test ./interop/...` runs this package at the same time as the matrix and
+the `gosmtp` package. Container names cannot collide, but the lock around image
+builds and pulls is per process.
+
 ## Adding a server
 
 1. `interop/servers/<name>/Containerfile` (or a pinned image reference) plus

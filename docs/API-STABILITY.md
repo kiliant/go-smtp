@@ -210,6 +210,24 @@ The second list is the looser one and therefore the easier to abuse: adding a
 wire-writing method to it silences the rule-3 gate *and* the context-first gate
 at once. Adding an entry there is an API decision, not a test fix.
 
+### Exception: `smtpdeliver.New(nil)` fails — APPROVED 2026-12-26
+
+`nil` options still mean "defaults" for `smtpdeliver.New`, but the defaults do
+not form a valid configuration, so `New(nil)` returns an error.
+
+Loop elimination is on by default (RFC 5321 §5.1): a host that is itself an MX
+for the destination must discard every MX at its own preference or worse. That
+needs the caller's own host names or addresses, and nothing in the process can
+supply them reliably. The alternatives are worse. Defaulting to
+`os.Hostname` would look like loop protection while missing the name the MX
+records use, and defaulting to no loop elimination would let a misconfigured
+relay send mail to itself. An error at construction names the missing field;
+`DisableLoopElimination` turns the check off explicitly.
+
+The purpose of the rule is kept. Adding a field to `Options` still breaks
+nobody, and a caller whose configuration works today keeps working. The
+exception covers `New` only: `Deliver` accepts nil `*DeliverOptions`.
+
 ## 4. Exported interfaces are a liability
 
 Adding a method to an exported interface breaks every external implementer.

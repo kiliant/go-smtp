@@ -76,6 +76,9 @@ func (s routeStep) skipped() bool { return !s.addr.IsValid() }
 // routePlan is the ordered route for one destination.
 type routePlan struct {
 	steps []routeStep
+	// capped means MaxAddresses left a host or an address untried, so the
+	// steps do not speak for every MX of the destination.
+	capped bool
 }
 
 // routeFailure is a destination-level outcome reached before any address
@@ -126,13 +129,34 @@ func (p *routePlanner) plan(ctx context.Context, domain string) (routePlan, *rou
 		}
 	}
 
+	// Resolve one preference group at a time. Loop elimination needs a whole
+	// group resolved before any of it is used, and once the address cap is
+	// met no later group can contribute: a domain publishing hundreds of MX
+	// hosts then costs lookups only up to the cap.
 	var steps []routeStep
-	for _, host := range hosts {
-		hostSteps, err := p.resolveHost(ctx, domain, host)
-		if err != nil {
-			return routePlan{}, nil, err
+	addresses, capped := 0, false
+	for start := 0; start < len(hosts); {
+		end := start + 1
+		for end < len(hosts) && hosts[end].pref == hosts[start].pref {
+			end++
 		}
-		steps = append(steps, hostSteps...)
+		for _, host := range hosts[start:end] {
+			hostSteps, err := p.resolveHost(ctx, domain, host)
+			if err != nil {
+				return routePlan{}, nil, err
+			}
+			for _, s := range hostSteps {
+				if !s.skipped() {
+					addresses++
+				}
+			}
+			steps = append(steps, hostSteps...)
+		}
+		start = end
+		if p.d.maxAddresses > 0 && addresses >= p.d.maxAddresses {
+			capped = start < len(hosts)
+			break
+		}
 	}
 
 	if pref, local := p.localAddressPreference(steps); local {
@@ -140,12 +164,17 @@ func (p *routePlanner) plan(ctx context.Context, domain string) (routePlan, *rou
 		if len(steps) == 0 {
 			return routePlan{}, loopFailure(nil), nil
 		}
+		// Every unresolved host has a worse preference than this sender, so
+		// loop elimination removes it, not the cap.
+		capped = false
 	}
+	resolved := len(steps)
 	steps = p.capAddresses(steps)
+	capped = capped || len(steps) < resolved
 
 	for _, step := range steps {
 		if !step.skipped() {
-			return routePlan{steps: steps}, nil, nil
+			return routePlan{steps: steps, capped: capped}, nil, nil
 		}
 	}
 	return routePlan{}, noAddressFailure(hosts, steps), nil

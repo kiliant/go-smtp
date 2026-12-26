@@ -41,6 +41,19 @@ type fakePeer struct {
 	dataCommand string
 	// dropInHandshake closes the connection after the 220 to STARTTLS.
 	dropInHandshake bool
+	// Hostile behaviours (T30): stallAfterDot never answers the DATA
+	// terminator; garbageAfterData follows the DATA reply with bytes that are
+	// not SMTP.
+	stallAfterDot    bool
+	garbageAfterData bool
+	// onContent observes every message whose terminator arrived, with the
+	// recipients this peer had accepted and the final reply it will send, or
+	// "" when it drops the connection instead.
+	onContent func(rcpts []string, reply string)
+
+	// started runs the accept loop on first use, so configuration written by
+	// a test before delivering happens-before every read of it.
+	started sync.Once
 
 	mu         sync.Mutex
 	sessions   int
@@ -62,13 +75,16 @@ func newFakePeer(t *testing.T, ext ...string) *fakePeer {
 		t.Fatal(err)
 	}
 	p := &fakePeer{t: t, ln: ln, ext: ext, greeting: "220 fake.test ESMTP"}
-	go p.accept()
 	t.Cleanup(func() {
 		_ = ln.Close()
 		p.wg.Wait()
 	})
 	return p
 }
+
+// start begins accepting connections. The Dial hook calls it, after a test
+// has finished configuring the peer.
+func (p *fakePeer) start() { p.started.Do(func() { go p.accept() }) }
 
 func (p *fakePeer) accept() {
 	for {
@@ -226,11 +242,21 @@ func (p *fakePeer) serve(conn net.Conn) {
 				body.WriteString(strings.TrimPrefix(l, "."))
 			}
 			if p.dropAfterDot {
+				if p.onContent != nil {
+					p.onContent(append([]string(nil), rcpts...), "")
+				}
+				return
+			}
+			if p.stallAfterDot {
+				_, _ = io.Copy(io.Discard, r) // until the client gives up
 				return
 			}
 			reply := "250 2.0.0 queued as Q1"
 			if p.data != nil {
 				reply = p.data(body.String())
+			}
+			if p.onContent != nil {
+				p.onContent(append([]string(nil), rcpts...), reply)
 			}
 			if strings.HasPrefix(reply, "2") {
 				p.mu.Lock()
@@ -239,6 +265,9 @@ func (p *fakePeer) serve(conn net.Conn) {
 			}
 			from, rcpts = "", nil
 			write(reply)
+			if p.garbageAfterData {
+				write("\x00\xff not smtp \x7f")
+			}
 		case "BDAT":
 			var size int64
 			var last string
@@ -253,6 +282,9 @@ func (p *fakePeer) serve(conn net.Conn) {
 			p.mu.Lock()
 			p.deliveries = append(p.deliveries, fakeDelivery{from: from, rcpts: append([]string(nil), rcpts...), body: chunks.String()})
 			p.mu.Unlock()
+			if p.onContent != nil {
+				p.onContent(append([]string(nil), rcpts...), "250 2.0.0 queued as Q1")
+			}
 			from, rcpts = "", nil
 			chunks.Reset()
 			write("250 2.0.0 queued as Q1")
@@ -303,6 +335,7 @@ func (n *network) dial(ctx context.Context, req *DialRequest) (net.Conn, error) 
 	if p == nil {
 		return nil, fmt.Errorf("dial %s: connection refused", req.Address)
 	}
+	p.start()
 	return (&net.Dialer{}).DialContext(ctx, "tcp", p.ln.Addr().String())
 }
 
@@ -315,6 +348,7 @@ func (n *network) dialed() []netip.AddrPort {
 // TestFakePeer pins the shared peer's basic contract.
 func TestFakePeer(t *testing.T) {
 	p := newFakePeer(t, "PIPELINING", "SIZE 1000")
+	p.start()
 	conn, err := net.Dial("tcp", p.ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
