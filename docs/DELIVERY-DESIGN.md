@@ -2,6 +2,16 @@
 
 **Status: APPROVED, revision 2, 2026-08-12.**
 
+*Citation correction, 2026-10-03:* §3 cited "RFC 7672 §8.3" for the audit-only
+exception. That RFC has no §8.3; the "audit only" mode is defined in §9.1. The
+design is unchanged.
+
+*Clarification, 2026-10-03 (T28 review):* §6 says SNI and the normal
+certificate identity are the MX hostname. When DANE applies, RFC 7672 §8.1
+makes the SNI the TLSA base domain, which may be the MX hostname's secure
+CNAME expansion; the Web PKI checks of MTA-STS and REQUIRETLS still use the MX
+hostname.
+
 This document is T14's deliverable. It designs `smtpdeliver`, the post-v1
 package that decides which SMTP endpoint to contact and makes one bounded
 delivery attempt. It does not implement a queue, schedule retries, generate
@@ -17,7 +27,8 @@ The five questions in `tasks/T14-delivery-design.md` have concrete answers:
    refresh keeps an unexpired cached policy in force without extending its
    lifetime; an expired policy is never used as stale blocking state.
 3. The package owns a connection for one destination attempt and sends one copy
-   for all recipients sharing that destination. It does **not** pool or reuse
+   for all recipients sharing that destination, unless the servers accept only
+   some of them at a time. It does **not** pool or reuse
    sessions across calls or policy domains.
 4. A result has two levels: one `DestinationResult` per input destination and
    one final `RecipientOutcome` per input recipient, plus the chronological MX
@@ -40,7 +51,7 @@ only the standard library.
 Unlike `smtpserver`, this package is not a nested v0 module. The design-first
 gate exists precisely because a package first released from the root v1 module
 is stable immediately. Its first release is therefore a root-module minor
-release, expected to be `v1.1.0`, and the complete exported surface receives an
+release, `v1.2.0` together with `ErrFinalStatusUnknown` (§11, D00), and the complete exported surface receives an
 `api-guardian` review before that tag.
 
 The dependency direction is:
@@ -323,7 +334,7 @@ DANE is opportunistic by default: no secure usable TLSA records falls back to
 ordinary opportunistic TLS. A caller may select mandatory DANE through an open
 string-backed option; in that mode, absence of usable TLSA records is temporary,
 not permanent. An optional audit mode may record a failure and continue only
-when the caller explicitly requests the RFC 7672 §8.3 exception.
+when the caller explicitly requests the RFC 7672 §9.1 "audit only" mode.
 
 When DANE and MTA-STS both apply, their requirements intersect. A secure TLSA
 failure always blocks; MTA-STS must never override it. An MTA-STS-valid
@@ -774,6 +785,39 @@ contract, not a later hardening enhancement.
   final-reply tests fail when each guard is removed;
 - `go test ./...`, race, vet, staticcheck, gofmt, zero-dependency, apidiff, and
   interop evidence on the release tree.
+
+---
+
+## 12. Implementation decisions recorded during T29 (2026-10-03)
+
+These refine §§6–8 where the design left a choice open. They were raised in
+T29's API review and are recorded here rather than only in coordination
+notes.
+
+| Situation | Decision | Basis |
+|---|---|---|
+| A server answers RCPT with 552 because the transaction has too many recipients: 5.5.3, or no enhanced code while another recipient was accepted | Temporary; the recipient stays pending for the next candidate | RFC 5321 §4.5.3.1.10. Without an enhanced code a full mailbox looks the same; the next attempt sends that recipient alone and gets the final answer |
+| A server answers RCPT with a 2yz other than 250/251 | Abandon that candidate before DATA; the recipients stay pending for the next candidate | `smtpclient` keeps only 250/251 in a transaction, so content sent now could reach a recipient this side cannot account for |
+| Final replies cannot be matched one to one to accepted recipients | Every affected recipient is `indeterminate` | RFC 5321 §4.2.5: never retry what may have been accepted |
+| REQUIRETLS, every candidate failed | Permanent 5.7.10 (5.7.30 when REQUIRETLS was not advertised) only if every failure was a requirement failure: no STARTTLS offered, a 5yz to STARTTLS, a certificate or DANE authentication failure, an MX neither DNSSEC- nor MTA-STS-validated, or REQUIRETLS not advertised. A 4yz to STARTTLS, a network error, a refused connection, or any failure on a candidate that met the requirements leaves the ordinary temporary outcome | RFC 8689 §4.2.1 |
+| A 454 to STARTTLS on an opportunistic session | The candidate fails; no cleartext on that address | §6 ("never retries a failed advertised STARTTLS handshake in cleartext"); a separate rule from REQUIRETLS classification |
+| The message needs SMTPUTF8 (which itself needs 8BITMIME), 8BITMIME or BINARYMIME and a server lacks it, or declares a size above the server's SIZE maximum | That candidate fails before MAIL; if every candidate failed that way, permanent 5.6.7 (SMTPUTF8), 5.6.3 (8-bit or binary) or 5.3.4 (size). A BINARYMIME body is sent with BDAT | RFC 6531 §3.5, RFC 6152 §3 (return rather than retry forever), RFC 3030, RFC 1870, RFC 3463 §3.4 and §3.7 |
+| `MaxAddresses` left an MX host or an address untried | No permanent "no MX can take the message" verdict (REQUIRETLS, SMTPUTF8, 8-bit, size); the outcome is temporary | Those verdicts speak for every MX, and the untried one might take the message. With equal preferences the shuffle decides which hosts are tried, so a retry can succeed |
+| DSN parameters and a server without DSN | Relay without them | RFC 3461 §4 relay behaviour; reporting the "relayed" status later is an additive `RecipientOutcome` field |
+| Addresses with framing characters, non-ASCII without SMTPUTF8, malformed typed or `Extra` parameters, or a command above 8 KiB of caller text | Rejected by request validation before any I/O, by the rules `smtpclient` applies locally (`TestRequestRulesMatchClient`) | One malformed recipient must not fail every candidate as if servers were at fault. Like `New`'s, this validation may only be loosened after the release |
+| A parameter in `Extra` that a typed field also sets, or one with a typed field twice in `Extra`; HOLDFOR and HOLDUNTIL count as one | Rejected. A repeated keyword this module does not know is accepted | RFC 3461 §4.5, RFC 4865 §4.2. A 501 to MAIL would be a permanent failure for every recipient. A keyword that gets its typed field after the release must stay usable, and repeatable, through `Extra` alone |
+| An ENVID or ORCPT with unprintable characters, a hold time above 999999999 seconds, a malformed SOLICIT | Rejected, although `smtpclient` would send some of them | RFC 3461 §§4.2, 4.4, RFC 4865 §3, RFC 3865: every server must refuse them, or none can offer them |
+| `MTPriority` outside -9 to 9 | Sent as it is | `smtp.MTPriority` promises that; a successor to RFC 6710 may widen the range, and a relay must be able to pass on what it accepted |
+| REQUIRETLS without `Options.MTASTS` and without a caller-supplied `Resolver.LookupMX` | Rejected before any I/O | No MX could ever qualify (RFC 8689 §4.2.1), so a gap in the local configuration would bounce the mail |
+| `Options.Identity` that is neither a domain nor an address literal | `New` fails; an underscore is allowed | RFC 5321 §4.1.1.1. Otherwise every delivery fails as if the servers were at fault |
+| An exported struct | Has a blank `notComparable` field | A comparable struct cannot gain a slice, map or function field after v1; see API-STABILITY.md §7 |
+| SIZE, BODY, SMTPUTF8 or REQUIRETLS in `MailOptions.Extra` | Rejected; the typed fields carry them | These decide which MX qualifies and how content is sent. Through `Extra` they would reach the wire without that enforcement |
+| A well-formed RCPT parameter the server does not advertise (DSN excepted) | Only that recipient fails on that candidate; the others are sent | A parameter one recipient asks for must not cost the others an MX, including one no release models yet |
+| The call ends early (cancellation, message source failure) | A recipient with a failure from an earlier completed attempt keeps it as `temporary-failure`; only recipients never reached are `not-attempted`. Cancellation before any work still returns one result per destination. A passed deadline ends the call even when a socket or the resolver notices it before the context's own timer does. It is no call error when every recipient was already decided | §8 and `Deliver`'s documented contract |
+| The DATA command, or a BDAT chunk before the last, gets a reply other than "continue" | The stage is `content`. 4yz and 5yz refuse the message as usual; any other reply, a 2yz above all, is a temporary failure of that candidate with a Cause | The server does not have the content, so nothing it says accepts the message. Reporting `delivered` would lose it |
+| A reply after complete content that is not 2yz, 4yz or 5yz | `indeterminate` | It refuses nothing, and the server holds the whole message (RFC 5321 §4.2.5) |
+| A refusal of the EHLO that follows a successful STARTTLS | An ordinary failure at stage `hello`, never a REQUIRETLS requirement failure | The session was protected; the server declined it for another reason |
+| `AttemptResult.Cause` | Nil whenever a server reply ended the attempt, positive or negative; `StageComplete` means final replies to the content arrived. A reply a later attempt superseded is not in the Result; recording it is an additive field | T29 review; replies belong on recipient outcomes |
 
 ---
 

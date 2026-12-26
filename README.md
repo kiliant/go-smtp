@@ -6,6 +6,7 @@ competing ones.
 
 ```
 import "github.com/kiliant/go-smtp/smtpclient"
+import "github.com/kiliant/go-smtp/smtpdeliver"
 import "github.com/kiliant/go-smtp/smtpserver"
 ```
 
@@ -97,17 +98,29 @@ reply to DATA" cannot be fixed after a freeze.
 
 ## Non-goals
 
-- **MX resolution, MTA-STS, DANE.** The v1.0 client speaks to a caller-supplied
-  endpoint and never decides which host to talk to. These are deferred to a
-  separate post-v1.0 package (`smtpdeliver`), which the v1.0 API already reserves
-  room for — see `docs/ARCHITECTURE.md`. Durable queues, retry scheduling and
-  bounce generation are out of scope permanently.
+- **A mail transfer agent.** `smtpclient` speaks to the endpoint it is given and
+  never decides which host to talk to. `smtpdeliver` decides that, for one
+  attempt. Durable queues, retry scheduling and bounce generation are out of
+  scope permanently.
 - **MIME composition, DKIM/ARC signing, charset transcoding.** The client
   transmits what it is given. Use dedicated libraries.
 - **Mailbox storage, durable queueing, spam filtering, DKIM verification.** The
   server framework defines a backend surface; its `memory` backend is a
   non-durable test/development sink and must not be used in production.
 - **IMAP, POP3, JMAP.**
+
+## Delivering to MX hosts
+
+`github.com/kiliant/go-smtp/smtpdeliver` sends a message to the mail servers of
+its recipients' domains. It resolves MX records, tries the hosts in order,
+applies MTA-STS and, with a DNSSEC-validating resolver you supply, DANE. The
+result has exactly one outcome per recipient and says whether trying again is
+safe. A recipient whose server may already have accepted the message is reported
+as indeterminate and never offered to another server.
+
+It makes one attempt and keeps no queue. The package examples show a queue loop,
+a durable MTA-STS policy cache and a resolver for DANE. See
+`docs/DELIVERY-DESIGN.md` for the decisions behind it.
 
 ## Server module
 
@@ -135,6 +148,7 @@ module depends downward on a released root v1 version. See
 | `docs/RFC-COVERAGE.md` | Keyword → RFC → status, from the IANA registry |
 | `docs/INTEROP.md` | Server matrix and how to run it |
 | `docs/ROADMAP.md` | Milestones and exit criteria |
+| `docs/DELIVERY-DESIGN.md` | Approved delivery layer design implemented by `smtpdeliver` |
 | `docs/SERVER-DESIGN.md` | Approved server framework design implemented by `smtpserver` |
 | `CLAUDE.md` | Working rules for AI agents contributing here |
 

@@ -160,6 +160,30 @@ exist. Fuzz (long) and the delivery interop suite are green on the release tree.
 The package ships in a root **minor** release (`v1.2.0` at the earliest), and is
 therefore stable from its first tag.
 
+**M7 evidence (T31, 2026-12-26):**
+
+- api-guardian approved the complete surface, including
+  `ErrFinalStatusUnknown`, on commit `d7a1e52`. `apidiff` against `v1.1.0`
+  reports two additions and nothing incompatible.
+- The routing tables are tested in `route_plan_test.go`, MTA-STS in
+  `mtasts_parse_test.go` and `mtasts_policy_test.go`, the TLS decision table in
+  `dane_test.go`, and dispositions in `attempt_deliver_test.go` and
+  `hardening_test.go`. `freeze_test.go` covers the request rules that may only
+  be loosened from now on.
+- Mutation check: 217 guards in `smtpdeliver` and 22 on `smtpclient`'s final
+  replies were removed one at a time, among them null MX, expired policy, DANE
+  failure and lost final reply. Every removal fails a test.
+- `interop/delivery` sends to real Postfix and Exim servers: failover without
+  duplicates, DANE and enforced MTA-STS. Hosted run
+  [51970179072](https://github.com/kiliant/go-smtp/actions/runs/51970179072)
+  passed with the native and the emulated profiles.
+- Fuzz (long): run
+  [51970175031](https://github.com/kiliant/go-smtp/actions/runs/51970175031),
+  all targets at ten minutes each.
+
+Both runs used `d7a1e52`; the release notes of `v1.2.0` cite the runs on the
+tagged commit.
+
 ## M8 — A stable server (T32–T34)
 
 `smtpserver` leaves v0.x. T32 makes the breaking contract changes that would be

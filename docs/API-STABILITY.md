@@ -210,6 +210,24 @@ The second list is the looser one and therefore the easier to abuse: adding a
 wire-writing method to it silences the rule-3 gate *and* the context-first gate
 at once. Adding an entry there is an API decision, not a test fix.
 
+### Exception: `smtpdeliver.New(nil)` fails — APPROVED 2026-12-26
+
+`nil` options still mean "defaults" for `smtpdeliver.New`, but the defaults do
+not form a valid configuration, so `New(nil)` returns an error.
+
+Loop elimination is on by default (RFC 5321 §5.1): a host that is itself an MX
+for the destination must discard every MX at its own preference or worse. That
+needs the caller's own host names or addresses, and nothing in the process can
+supply them reliably. The alternatives are worse. Defaulting to
+`os.Hostname` would look like loop protection while missing the name the MX
+records use, and defaulting to no loop elimination would let a misconfigured
+relay send mail to itself. An error at construction names the missing field;
+`DisableLoopElimination` turns the check off explicitly.
+
+The purpose of the rule is kept. Adding a field to `Options` still breaks
+nobody, and a caller whose configuration works today keeps working. The
+exception covers `New` only: `Deliver` accepts nil `*DeliverOptions`.
+
 ## 4. Exported interfaces are a liability
 
 Adding a method to an exported interface breaks every external implementer.
@@ -331,6 +349,15 @@ frozen forever. Enforced by a test that reflects over the public API
 Public structs that callers construct are documented as keyed-literal-only, and
 the API-surface test rejects adding a field to a struct that lacks that doc
 comment. Public structs that only *we* construct are safe.
+
+A struct that can be compared with `==` cannot gain a slice, map or function
+field: callers may compare it or use it as a map key, and `apidiff` reports the
+loss as incompatible. Every exported struct a caller can construct, in a
+package released after v1.1.0, also has a blank field of type `[0]func()`. The
+structs of `smtp` and `smtpclient` were released without one, and adding it
+there would be the same break. A new field in one of those that is still
+comparable must therefore have a comparable type; a pointer to a struct always
+is.
 
 ## 8. The per-recipient result shape
 

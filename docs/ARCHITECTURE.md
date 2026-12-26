@@ -13,6 +13,8 @@ github.com/kiliant/go-smtp          package smtp
     ├── internal/saslprep    SASLprep (RFC 4013) credential preparation
     ├── internal/unicodenorm NFC/NFKC normalisation, generated tables
     └── smtpclient           package smtpclient — the stable v1 client
+        └── smtpdeliver      package smtpdeliver — one delivery attempt: MX
+                             routing, MTA-STS, DANE, exact outcomes
 
 github.com/kiliant/go-smtp/smtpserver   nested v0.x module
     └── package smtpserver — the server framework
@@ -45,8 +47,9 @@ either package growing a dependency on the client.
 
 Dependencies point downward only. The reason `package smtp` holds the vocabulary
 and does no I/O is now demonstrated in both directions: `smtpclient` consumes
-server replies and `smtpserver` produces them without importing the client. The
-future delivery layer also reuses these types. A per-recipient result type that
+server replies and `smtpserver` produces them without importing the client.
+`smtpdeliver` reuses these types too, and it uses only the client's exported
+API: it imports no `internal/` package. A per-recipient result type that
 lived in `smtpclient` would have required duplication or a backwards import.
 
 ## Decision: the vocabulary is bidirectional; the codec is not, and mostly need not be
@@ -104,8 +107,8 @@ no MX resolution; Nodemailer moved MX-based sending out of core into a separate
 that belongs to a queue rather than a connection, and DANE (RFC 7672) needs a
 DNSSEC-validating resolver, which no Go stdlib API exposes trustworthily.
 
-Deferred to `smtpdeliver`, a separate post-v1.0 package (see
-[T14](tasks/T14-delivery-design.md)): MX selection, multi-address attempt
+That work is done by `smtpdeliver`, a separate package released after v1.0 (see
+[`DELIVERY-DESIGN.md`](DELIVERY-DESIGN.md)): MX selection, multi-address attempt
 sequencing, MTA-STS (RFC 8461), optional DANE (RFC 7672), and structured
 retryable outcomes. Permanently out of scope: durable queues, retry scheduling,
 bounce generation, full MTA behaviour.
