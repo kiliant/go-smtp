@@ -31,14 +31,16 @@ type DataOptions struct {
 //
 // A failure after the end-of-data terminator may have been sent, and before a
 // 2yz, 4yz or 5yz final reply was received, wraps ErrFinalStatusUnknown: the
-// server may have accepted the message. In LMTP mode Data then also returns the authoritative
-// per-recipient results already received; ErrFinalStatusUnknown documents the
-// contract.
+// server may have accepted the message. In LMTP mode Data then also returns
+// the authoritative per-recipient results already received;
+// ErrFinalStatusUnknown documents the contract.
 //
 // With UseChunking, chunks sent before a failure stay part of the open
-// transaction. When r fails after the first chunk, or the server refuses one,
-// content is refused until Reset, because it would be appended to those chunks
-// (RFC 3030 §2).
+// transaction. When r fails after the first chunk, or the server refuses a
+// chunk that is not the last, content is refused until Reset, because it would
+// be appended to those chunks (RFC 3030 §2). Calling Reset after any failed
+// chunked transfer is always valid while the connection is open, and some
+// servers require it even when they refused the last chunk.
 func (c *Client) Data(ctx context.Context, r io.Reader, opts *DataOptions) (smtp.DataResult, error) {
 	if c == nil || c.conn == nil {
 		return nil, errNilClient
