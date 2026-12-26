@@ -3,6 +3,7 @@ package smtpdeliver
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -39,10 +40,16 @@ func validateMailOptions(from string, opts *smtp.MailOptions) error {
 		if t.Size != nil && *t.Size < 0 {
 			return fmt.Errorf("smtpdeliver: negative MailOptions.Transport.Size %d", *t.Size)
 		}
+		if !isParamValue(string(t.Body)) {
+			return fmt.Errorf("smtpdeliver: MailOptions.Transport.Body %q is not a parameter value (RFC 5321 §4.1.2)", t.Body)
+		}
 		texts = append(texts, string(t.Body))
 	}
 	if d := opts.Delivery; d != nil {
 		if d.DSN != nil {
+			if !isParamValue(string(d.DSN.Return)) {
+				return fmt.Errorf("smtpdeliver: MailOptions.Delivery.DSN.Return %q is not a parameter value (RFC 5321 §4.1.2)", d.DSN.Return)
+			}
 			texts = append(texts, string(d.DSN.Return), d.DSN.EnvelopeID)
 		}
 		if err := validateDeliverBy(d.DeliverBy); err != nil {
@@ -88,8 +95,8 @@ func validateRcptOptions(where, address string, opts *smtp.RcptOptions) error {
 			if (d.DSN.OriginalType == "") != (d.DSN.Original == "") {
 				return fmt.Errorf("smtpdeliver: %s.Options.Delivery.DSN: ORCPT needs both OriginalType and Original (RFC 3461 §4.2)", where)
 			}
-			if d.DSN.OriginalType != "" && !isAtom(d.DSN.OriginalType) {
-				return fmt.Errorf("smtpdeliver: %s.Options.Delivery.DSN.OriginalType %q is not an atom (RFC 3461 §4.2)", where, d.DSN.OriginalType)
+			if d.DSN.OriginalType != "" && !isAtomValue(d.DSN.OriginalType) {
+				return fmt.Errorf("smtpdeliver: %s.Options.Delivery.DSN.OriginalType %q is not an atom a parameter can carry (RFC 3461 §4.2)", where, d.DSN.OriginalType)
 			}
 			for _, n := range d.DSN.Notify {
 				texts = append(texts, string(n))
@@ -133,7 +140,7 @@ func validateNotify(notify []smtp.DSNNotify) error {
 	seen := map[string]bool{}
 	for _, part := range notify {
 		for _, v := range strings.Split(strings.ToUpper(string(part)), ",") {
-			if !isAtom(v) {
+			if !isAtomValue(v) {
 				return fmt.Errorf("invalid value %q", v)
 			}
 			if seen[v] {
@@ -231,16 +238,102 @@ func validateLegacy(opts *smtp.MailOptions) error {
 			return errors.New("a TransitID needs Delivery.DSN.EnvelopeID in local-envid@fqhn form (RFC 3885)")
 		}
 	}
-	if l.Submitter != "" {
-		if err := validatePath("MailOptions.Legacy.Submitter", l.Submitter, false, false); err != nil {
-			return err
-		}
-		if at := strings.LastIndexByte(l.Submitter, '@'); at <= 0 || at == len(l.Submitter)-1 {
-			return fmt.Errorf("value %q of Submitter is not a mailbox (RFC 4405)", l.Submitter)
-		}
+	if l.Submitter != "" && !isMailbox(l.Submitter) {
+		return fmt.Errorf("value %q of Submitter is not a mailbox (RFC 4405)", l.Submitter)
 	}
 	return nil
 }
+
+// isMailbox reports whether s is an ASCII RFC 5321 §4.1.2 Mailbox.
+func isMailbox(s string) bool {
+	at := strings.LastIndexByte(s, '@')
+	if at < 0 {
+		return false
+	}
+	local, domain := s[:at], s[at+1:]
+	if strings.HasPrefix(local, `"`) {
+		if !isQuotedString(local) {
+			return false
+		}
+	} else {
+		for _, atom := range strings.Split(local, ".") {
+			if !isAtom(atom) {
+				return false
+			}
+		}
+	}
+	if strings.HasPrefix(domain, "[") && strings.HasSuffix(domain, "]") {
+		return isAddressLiteral(domain[1 : len(domain)-1])
+	}
+	for _, label := range strings.Split(domain, ".") {
+		if label == "" || len(label) > 63 || !isAlnum(label[0]) || !isAlnum(label[len(label)-1]) {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			if !isAlnum(label[i]) && label[i] != '-' {
+				return false
+			}
+		}
+	}
+	return len(domain) <= 255
+}
+
+// isAddressLiteral reports whether s is the inside of an RFC 5321 §4.1.3
+// address-literal: IPv4, "IPv6:" and an address, or another tag and content.
+func isAddressLiteral(s string) bool {
+	tag, content, tagged := strings.Cut(s, ":")
+	if !tagged || strings.EqualFold(tag, "IPv6") {
+		if !tagged {
+			content = s
+		}
+		addr, err := netip.ParseAddr(content)
+		return err == nil && addr.Zone() == "" && addr.Is4() != tagged
+	}
+	for i := 0; i < len(tag); i++ {
+		if !isAlnum(tag[i]) && tag[i] != '-' {
+			return false
+		}
+	}
+	for i := 0; i < len(content); i++ {
+		if c := content[i]; c < 0x21 || c > 0x7e || c == '[' || c == ']' || c == '\\' || c == '<' || c == '>' {
+			return false
+		}
+	}
+	return tag != "" && content != "" && tag[len(tag)-1] != '-'
+}
+
+// isQuotedString reports whether s is one RFC 5321 §4.1.2 Quoted-string that
+// a path can carry: "<" and ">" are left out, as in validatePath.
+func isQuotedString(s string) bool {
+	for i := 1; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '"':
+			return i == len(s)-1
+		case c == '\\' && i+1 < len(s):
+			i++
+			if s[i] < 0x20 || s[i] > 0x7e || s[i] == '<' || s[i] == '>' {
+				return false
+			}
+		case c < 0x20 || c > 0x7e || c == '\\' || c == '<' || c == '>':
+			return false
+		}
+	}
+	return false
+}
+
+// isParamValue reports whether s can follow "=" in an esmtp-param (RFC 5321
+// §4.1.2). Empty means the parameter is absent or has no value.
+func isParamValue(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x21 || c > 0x7e || c == '=' {
+			return false
+		}
+	}
+	return true
+}
+
+// isAtomValue reports whether s is an Atom that is also a parameter value.
+func isAtomValue(s string) bool { return isAtom(s) && isParamValue(s) }
 
 // isAtom reports whether s is an RFC 5321 §4.1.2 Atom.
 func isAtom(s string) bool {

@@ -58,7 +58,8 @@ type RecipientOutcome struct {
 	//
 	// Reply.Command names what was answered. A reply to the whole session or
 	// message is recorded for each recipient it decided, so besides "RCPT",
-	// "DATA" and "BDAT" it can be "MAIL", "greeting", "EHLO" or "STARTTLS".
+	// "DATA" and "BDAT" it can be "MAIL", "greeting", "EHLO", "HELO" or
+	// "STARTTLS".
 	// The set is open: later releases may add commands.
 	Reply *smtp.RecipientResult
 	// Status is the RFC 3463 enhanced status describing the outcome. A code
@@ -181,7 +182,8 @@ const (
 	StageConnect AttemptStage = "connect"
 	// StageGreeting is reading the 220 greeting (RFC 5321 §3.1).
 	StageGreeting AttemptStage = "greeting"
-	// StageHello is EHLO negotiation (RFC 5321 §4.1.1.1).
+	// StageHello is EHLO negotiation, or the HELO fallback (RFC 5321
+	// §4.1.1.1).
 	StageHello AttemptStage = "hello"
 	// StageTLS is STARTTLS and certificate validation (RFC 3207).
 	StageTLS AttemptStage = "tls"

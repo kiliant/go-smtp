@@ -1280,6 +1280,49 @@ func TestReview2RequireTLSClassification(t *testing.T) {
 	}
 }
 
+// A truncated source must not become a truncated message: io.ErrUnexpectedEOF
+// is also how io.ReadFull reports a short last BDAT chunk.
+func TestReview3TruncatedSourceIsNotCompleted(t *testing.T) {
+	for _, body := range []smtp.BodyType{"", smtp.BodyTypeBinaryMIME} {
+		for _, srcErr := range []error{io.ErrUnexpectedEOF, errors.New("disk error")} {
+			t.Run(fmt.Sprintf("body %q, %v", body, srcErr), func(t *testing.T) {
+				e, p1, p2 := twoMX(t, nil, "8BITMIME", "CHUNKING", "BINARYMIME")
+				res, err := e.d.Deliver(context.Background(), &Request{
+					MailOptions: &smtp.MailOptions{Transport: &smtp.TransportOptions{Body: body}},
+					Message: MessageSource{Open: func(context.Context, *OpenMessageOptions) (io.ReadCloser, error) {
+						return io.NopCloser(io.MultiReader(strings.NewReader("half of the mess"), iotest.ErrReader(srcErr))), nil
+					}},
+					Destinations: oneDestination("example.com", "a@example.com"),
+				}, nil)
+				if !errors.Is(err, srcErr) || dispositions(res.Destinations[0]) != "not-attempted" {
+					t.Errorf("result = %+v, %v; want not-attempted and the source's error", res, err)
+				}
+				if n := len(p1.delivered()) + len(p2.delivered()); n != 0 {
+					t.Errorf("%d servers accepted half a message", n)
+				}
+			})
+		}
+	}
+}
+
+func TestReview3RefusedHELOIsAHelloFailure(t *testing.T) {
+	e, p1, p2 := twoMX(t, nil)
+	p1.ehlo = func(bool) string { return "502 5.5.1 unknown" }
+	p1.helo = "554 5.7.1 go away"
+	p2.ehlo, p2.helo = p1.ehlo, p1.helo
+	res, err := e.deliver(t, context.Background(), "a@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dr := res.Destinations[0]
+	if at := dr.Attempts[0]; at.Stage != StageHello || at.Cause != nil {
+		t.Errorf("attempt = %+v, want stage hello ended by a reply", at)
+	}
+	if out := dr.Recipients[0]; out.Reply == nil || out.Reply.Command != "HELO" || out.Reply.Code != 554 {
+		t.Errorf("outcome = %+v, want the 554 to HELO", out)
+	}
+}
+
 // smtpclient wraps the 421 that closes a session; it is still a reply.
 func TestReview2EHLO421IsAReply(t *testing.T) {
 	e, p1, p2 := twoMX(t, nil)
@@ -1387,7 +1430,25 @@ func TestRequestRulesMatchClient(t *testing.T) {
 		{"MTRK without ENVID", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{TransitID: "YWJj"}}, nil, false},
 		{"MTRK bad timeout", &smtp.MailOptions{Delivery: envid, Legacy: &smtp.LegacyOptions{TransitID: "YWJj:x"}}, nil, false},
 		{"SUBMITTER", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: "a@example.com"}}, nil, true},
+		{"SUBMITTER quoted", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: `"a \" b"@example.com`}}, nil, true},
+		{"SUBMITTER IPv4 literal", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: "a.b@[192.0.2.1]"}}, nil, true},
+		{"SUBMITTER IPv6 literal", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: "a@[IPv6:2001:db8::1]"}}, nil, true},
 		{"SUBMITTER not a mailbox", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: "nobody"}}, nil, false},
+		{"SUBMITTER two at signs", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: "a@@b"}}, nil, false},
+		{"SUBMITTER empty atom", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: "a..b@example.com"}}, nil, false},
+		{"SUBMITTER text after the quote", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: `"a"b@example.com`}}, nil, false},
+		{"SUBMITTER open quote", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: `"a@example.com`}}, nil, false},
+		{"SUBMITTER general literal", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: "a@[x-tag:content]"}}, nil, true},
+		{"SUBMITTER untagged IPv6", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: "a@[::1]"}}, nil, false},
+		{"SUBMITTER IPv4 tagged as IPv6", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: "a@[ipv6:192.0.2.1]"}}, nil, false},
+		{"SUBMITTER bad domain", &smtp.MailOptions{Legacy: &smtp.LegacyOptions{Submitter: "a@-example.com"}}, nil, false},
+		{"BODY future value", &smtp.MailOptions{Transport: &smtp.TransportOptions{Body: "X-LATER"}}, nil, true},
+		{"BODY with a space", &smtp.MailOptions{Transport: &smtp.TransportOptions{Body: "8BIT MIME"}}, nil, false},
+		{"RET future value", delivery(smtp.DeliveryOptions{DSN: &smtp.DSNMailOptions{Return: "X-LATER"}}), nil, true},
+		{"RET with a space", delivery(smtp.DeliveryOptions{DSN: &smtp.DSNMailOptions{Return: "FULL X"}}), nil, false},
+		{"RET with =", delivery(smtp.DeliveryOptions{DSN: &smtp.DSNMailOptions{Return: "A=B"}}), nil, false},
+		{"NOTIFY with =", nil, dsn(smtp.DSNRcptOptions{Notify: []smtp.DSNNotify{"="}}), false},
+		{"ORCPT type with =", nil, dsn(smtp.DSNRcptOptions{OriginalType: "a=b", Original: "a@example.com"}), false},
 	}
 	everything := []string{
 		"8BITMIME", "SIZE", "DSN", "RRVS", "DELIVERBY", "FUTURERELEASE 86400 2030-01-01T00:00:00Z",
