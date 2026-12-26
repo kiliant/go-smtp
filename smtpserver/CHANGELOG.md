@@ -14,9 +14,9 @@ v0.x; the changes make room for everything that has to be additive afterwards.
 
 ### Changed
 
-- **Exported API, breaking:** `Session.Mail`, `Rcpt`, `Verify`, `Expand`, `Help`
-  and `ETRN` return a result struct and an error. A nil result sends the default
-  reply, so most backends only change what they return:
+- **Breaking exported API change (pre-v1):** `Session.Mail`, `Rcpt`, `Verify`,
+  `Expand`, `Help` and `ETRN` return a result struct and an error. A nil result
+  sends the default reply, so most backends only change what they return:
 
   ```go
   // before
@@ -42,8 +42,8 @@ v0.x; the changes make room for everything that has to be additive afterwards.
   }}, nil
   ```
 
-- **Exported API, breaking:** `RcptOptions.SuccessLines` is removed. Return the
-  whole reply, including its first line:
+- **Breaking exported API change (pre-v1):** `RcptOptions.SuccessLines` is
+  removed. Return the whole reply, including its first line:
 
   ```go
   // before
@@ -55,11 +55,11 @@ v0.x; the changes make room for everything that has to be additive afterwards.
   }}, nil
   ```
 
-- **Exported API, breaking:** `ResetReason` is a string type. The constants keep
-  their names. Code that ordered or counted the values, or printed them with
-  `%d`, must change.
-- **Exported API, breaking:** exported structs can no longer be compared with
-  `==` or used as map keys.
+- **Breaking exported API change (pre-v1):** `ResetReason` is a string type. The
+  constants keep their names. Code that ordered or counted the values, or
+  printed them with `%d`, must change.
+- **Breaking exported API change (pre-v1):** exported structs can no longer be
+  compared with `==` or used as map keys.
 - `VRFY` with nothing to report is answered 252, not 250 (RFC 5321 §3.5.3). An
   `EXPN` without a result is 252 instead of 250 "No members", and `HELP` without
   a result points to RFC 5321.
