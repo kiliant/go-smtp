@@ -56,6 +56,9 @@ func parseExtensionMailParameter(opts *smtp.MailOptions, param smtpwire.Param, e
 		if err != nil {
 			return true, err
 		}
+		if !printableASCII(decoded) {
+			return true, invalidParameter(keyword, errors.New("value must be printable US-ASCII"))
+		}
 		ensureDelivery(opts).DSN = ensureDSNMail(ensureDelivery(opts).DSN)
 		opts.Delivery.DSN.EnvelopeID = decoded
 		opts.Delivery.DSN.EnvelopeIDOriginal = originalParam(param)
@@ -153,6 +156,9 @@ func parseExtensionRcptParameter(opts *smtp.RcptOptions, param smtpwire.Param, e
 		decoded, err := smtpwire.DecodeXtext(encoded)
 		if err != nil {
 			return true, invalidParameter(keyword, err)
+		}
+		if !printableASCII(decoded) {
+			return true, invalidParameter(keyword, errors.New("address must be printable US-ASCII"))
 		}
 		ensureRecipientDelivery(opts).DSN = ensureDSNRcpt(ensureRecipientDelivery(opts).DSN)
 		opts.Delivery.DSN.OriginalType = addressType
@@ -381,19 +387,34 @@ func validAtom(value string) bool {
 	return true
 }
 
+// printableASCII reports whether value is US-ASCII graphic characters and white
+// space. RFC 3461 sections 4.2 and 4.4 allow nothing else in ORCPT and ENVID,
+// because both are copied into delivery reports.
+func printableASCII(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if c := value[i]; (c < 0x20 || c > 0x7e) && c != '\t' {
+			return false
+		}
+	}
+	return true
+}
+
+// validSolicitValue applies the RFC 3865 grammar: words that start with a
+// letter, separated by commas, at most 1000 characters in all.
 func validSolicitValue(value string) bool {
-	if value == "" || len(value) > 1000 || strings.ContainsAny(value, " \t\r\n\x00") {
+	if len(value) > 1000 {
 		return false
 	}
 	for _, keyword := range strings.Split(value, ",") {
 		if keyword == "" {
 			return false
 		}
-		for _, r := range keyword {
-			if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("!#$%&'*+-.^_`{|}~:", r) {
-				continue
+		for i := 0; i < len(keyword); i++ {
+			c := keyword[i]
+			letter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+			if !letter && (i == 0 || (c < '0' || c > '9') && !strings.ContainsRune(".-_:", rune(c))) {
+				return false
 			}
-			return false
 		}
 	}
 	return true

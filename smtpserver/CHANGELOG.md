@@ -76,6 +76,13 @@ v0.x; the changes make room for everything that has to be additive afterwards.
 - **Exported API:** added `ConnInfo.HelloName`, the name the client gave in its
   latest `HELO`, `EHLO` or `LHLO`.
 
+### Fixed
+
+- `ENVID` and `ORCPT` with characters that are not printable US-ASCII are
+  answered 501 (RFC 3461 §§4.2 and 4.4), and so is a `SOLICIT` value outside the
+  RFC 3865 grammar. A backend that passed them on had the message refused by the
+  next server.
+
 ## [0.1.0] - 2026-08-21
 
 The first server-module release. The backend contract is deliberately v0.x so

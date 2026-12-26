@@ -4,7 +4,8 @@
 
 **Owns:** `smtpserver/{backend,session,result,lifecycle}.go`, the callback call
 sites in `smtpserver/cmd_*.go`, `smtpserver/ext_atrn.go` and
-`smtpserver/floor_extensions.go`, `smtpserver/{memory,backendtest,examples}/**`,
+`smtpserver/floor_extensions.go`, the value checks in
+`smtpserver/ext_params.go`, `smtpserver/{memory,backendtest,examples}/**`,
 the `[Unreleased]` section of `smtpserver/CHANGELOG.md`, and the matching
 paragraphs of `docs/SERVER-DESIGN.md` §2. Does not depend on M7 and may run in
 parallel with it.
