@@ -30,6 +30,9 @@ type BURLOptions struct {
 // 4yz or 5yz reply was received, wraps ErrFinalStatusUnknown: the server may have
 // accepted the message.
 //
+// A refused non-LAST BURL fails the whole transaction (RFC 4468 §3.2): content
+// is refused until Reset.
+//
 // RFC 4468 defines BURL only for SMTP Message Submission. BURL is rejected
 // locally in LMTP mode even if the peer advertises the extension token.
 func (c *Client) BURL(ctx context.Context, url string, opts *BURLOptions) (smtp.DataResult, error) {
@@ -76,7 +79,11 @@ func (c *Client) BURL(ctx context.Context, url string, opts *BURLOptions) (smtp.
 		c.conn.mu.Unlock()
 	}
 	if !last {
-		return nil, unexpectedReply("BURL", reply, c.conn.enhancedStatusCodes(), 250)
+		err := unexpectedReply("BURL", reply, c.conn.enhancedStatusCodes(), 250)
+		if err != nil {
+			c.failTransaction()
+		}
+		return nil, err
 	}
 	return c.finalResult("BURL", recipients, reply)
 }

@@ -34,6 +34,11 @@ type DataOptions struct {
 // server may have accepted the message. In LMTP mode Data then also returns the authoritative
 // per-recipient results already received; ErrFinalStatusUnknown documents the
 // contract.
+//
+// With UseChunking, chunks sent before a failure stay part of the open
+// transaction. When r fails after the first chunk, or the server refuses one,
+// content is refused until Reset, because it would be appended to those chunks
+// (RFC 3030 §2).
 func (c *Client) Data(ctx context.Context, r io.Reader, opts *DataOptions) (smtp.DataResult, error) {
 	if c == nil || c.conn == nil {
 		return nil, errNilClient

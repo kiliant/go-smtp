@@ -174,6 +174,7 @@ func bdat(ctx context.Context, c *Client, r io.Reader, chunkSize int) (smtp.Data
 		return nil, true, errors.New("smtpclient: BDAT requires an accepted recipient")
 	}
 
+	sent := false
 	buf := make([]byte, chunkSize)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -182,8 +183,12 @@ func bdat(ctx context.Context, c *Client, r io.Reader, chunkSize int) (smtp.Data
 		}
 		n, last, err := readChunk(r, buf)
 		if err != nil {
+			if sent {
+				c.failTransaction()
+			}
 			return nil, true, err
 		}
+		sent = true
 		// From the first byte of the LAST frame, a failure may follow the
 		// server's acceptance of the message.
 		if err := c.writeBDATChunk(ctx, buf[:n], last); err != nil {
@@ -213,8 +218,7 @@ func bdat(ctx context.Context, c *Client, r io.Reader, chunkSize int) (smtp.Data
 			return result, true, err
 		}
 		if err := unexpectedReply("BDAT", reply, c.conn.enhancedStatusCodes(), 250); err != nil {
-			// A non-final BDAT has already changed server-side message state.
-			// Keep the local transaction open so RSET is the sole recovery.
+			c.failTransaction()
 			return nil, true, err
 		}
 	}

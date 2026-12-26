@@ -55,6 +55,15 @@ outcomes rather than repeating commit messages.
   taken for one that had ended, and what it had delivered so far was sent as
   `BDAT … LAST`. `Data` now returns the error and sends no LAST chunk. DATA was
   not affected.
+- **A retry after a failed BDAT transfer no longer appends to the failed one.**
+  When the reader failed after the first chunk, or the server refused a chunk,
+  calling `Data` again on the same transaction delivered the old chunks
+  followed by the new content. `Data`, `BURL` and `Rcpt` now fail locally until
+  `Reset`, as RFC 3030 §2 requires. The same holds after a refused non-LAST
+  `BURL` (RFC 4468 §3.2).
+- A mailbox containing a control character is refused before anything is sent,
+  and the connection stays usable. Before, it was found while writing, which
+  closed the connection.
 - `RcptBatch` refuses an over-long command before sending anything. Before, the
   recipients ahead of it in the batch had already been sent, and their replies
   were left unread.
