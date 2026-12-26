@@ -100,6 +100,9 @@ owner:
 | [T29](T29-delivery-engine.md) | D05 — attempt engine, replay, outcome classification | M7 | T24, T26, T28 | `smtpdeliver/{attempt,outcome}_*.go` | client-core + api-guardian |
 | [T30](T30-delivery-hardening.md) | D06 — delivery fuzzing, adversarial fixtures, interop | M7 | T26–T29 | `smtpdeliver/**/*_fuzz_test.go`, `smtpdeliver/hardening_test.go`, `smtpdeliver/testdata/**`, `interop/delivery/**`; fixes in `smtpdeliver/**` for what its tests find; the `New(nil)` exception in `docs/API-STABILITY.md` | fuzz-hardening + interop-harness |
 | [T31](T31-delivery-release.md) | D07 — `smtpdeliver` API review, docs, root minor release | M7 | T30 | `smtpdeliver` docs and examples, `CHANGELOG.md` release section, delivery rows of `docs/RFC-COVERAGE.md`, release | docs-release + api-guardian |
+| [T32](T32-server-contract-freeze.md) | Server contract changes before v1 (**proposed**) | M8 | T23 | `smtpserver/{backend,session}.go`, callback call sites in `smtpserver/{cmd_*,ext_atrn}.go`, `smtpserver/{memory,backendtest,examples}/**` | server-core + api-guardian |
+| [T33](T33-server-backend-evidence.md) | Real backends as evidence for the contract | M8 | T31, T32 | `smtpserver/examples/{relay,maildir}/**`, `interop/backends/**` | server-core + interop-harness |
+| [T34](T34-server-v1-release.md) | `smtpserver` v1.0.0 | M8 | T31, T32, T33 | `smtpserver/CHANGELOG.md` release sections, version statements, nested-module `apidiff` gate, release | docs-release + api-guardian |
 
 **`docs/SERVER-DESIGN.md` is approved** (revision 4, 2026-08-04) and **every
 task now has a spec**: T18–T23 were written against it on 2026-08-12, satisfying
@@ -154,6 +157,16 @@ T14 (approved) ──┬── T24 (final-status signal) ───────�
 T24 and T25 run in parallel, and so do T26 and T27. T28 can start against T25's
 resolver types, but its precedence tests need T27. T29 waits for T24: retry
 safety is its central contract.
+
+The stable server (M8) needs one release of each line of work before it:
+
+```
+T23 ── T32 (contract changes) ──┬── T33 (backends) ── T34 ── smtpserver/v1.0.0
+T31 (root release) ─────────────┘
+```
+
+T32 is proposed, not approved: it changes the contract in the approved server
+design. It may run in parallel with M7.
 
 T15 is design-only and runs in parallel with everything, human-led. **T16 joins
 the critical path to v1.0**: it removes client-only asymmetries from

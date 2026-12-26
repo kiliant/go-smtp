@@ -173,8 +173,8 @@ therefore stable from its first tag.
 - Mutation check: 217 guards in `smtpdeliver` and 22 on `smtpclient`'s final
   replies were removed one at a time, among them null MX, expired policy, DANE
   failure and lost final reply. Every removal fails a test.
-- `interop/delivery` sends through Postfix and other real servers: failover
-  without duplicates, DANE and enforced MTA-STS. Hosted run
+- `interop/delivery` sends to real Postfix and Exim servers: failover without
+  duplicates, DANE and enforced MTA-STS. Hosted run
   [51970179072](https://github.com/kiliant/go-smtp/actions/runs/51970179072)
   passed with the native and the emulated profiles.
 - Fuzz (long): run
@@ -183,6 +183,17 @@ therefore stable from its first tag.
 
 Both runs used `d7a1e52`; the release notes of `v1.2.0` cite the runs on the
 tagged commit.
+
+## M8 — A stable server (T32–T34)
+
+`smtpserver` leaves v0.x. T32 makes the breaking contract changes that would be
+impossible after v1, T33 tests the contract with two backends that are not
+`memory`, and T34 releases v0.2.0 and then v1.0.0. T32 does not depend on M7;
+T33 needs the root release that ends it.
+
+**Exit:** every callback that decides a reply returns a result struct; two
+backends besides `memory` pass `backendtest` and interop; `apidiff` guards the
+nested module; `smtpserver/v1.0.0` is tagged with the human's approval.
 
 ## Sequencing
 
