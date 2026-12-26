@@ -174,17 +174,21 @@ func bdat(ctx context.Context, c *Client, r io.Reader, chunkSize int) (smtp.Data
 		return nil, true, errors.New("smtpclient: BDAT requires an accepted recipient")
 	}
 
+	sent := false
 	buf := make([]byte, chunkSize)
 	for {
 		if err := ctx.Err(); err != nil {
 			c.conn.poison()
 			return nil, true, err
 		}
-		n, readErr := io.ReadFull(r, buf)
-		last := readErr == io.EOF || readErr == io.ErrUnexpectedEOF
-		if readErr != nil && !last {
-			return nil, true, readErr
+		n, last, err := readChunk(r, buf)
+		if err != nil {
+			if sent {
+				c.failTransaction()
+			}
+			return nil, true, err
 		}
+		sent = true
 		// From the first byte of the LAST frame, a failure may follow the
 		// server's acceptance of the message.
 		if err := c.writeBDATChunk(ctx, buf[:n], last); err != nil {
@@ -214,11 +218,28 @@ func bdat(ctx context.Context, c *Client, r io.Reader, chunkSize int) (smtp.Data
 			return result, true, err
 		}
 		if err := unexpectedReply("BDAT", reply, c.conn.enhancedStatusCodes(), 250); err != nil {
-			// A non-final BDAT has already changed server-side message state.
-			// Keep the local transaction open so RSET is the sole recovery.
+			c.failTransaction()
 			return nil, true, err
 		}
 	}
+}
+
+// readChunk fills buf from r. last reports that r ended with io.EOF. This is
+// not io.ReadFull, which turns a short last chunk into io.ErrUnexpectedEOF: a
+// source failing with that very error, such as a truncated file, would then
+// look complete, and BDAT LAST would commit half a message.
+func readChunk(r io.Reader, buf []byte) (n int, last bool, err error) {
+	for n < len(buf) {
+		m, err := r.Read(buf[n:])
+		n += m
+		if err == io.EOF {
+			return n, true, nil
+		}
+		if err != nil {
+			return n, false, err
+		}
+	}
+	return n, false, nil
 }
 
 func bdatFinalReplies(ctx context.Context, c *Client, recipients []string, first smtpwire.Reply) (smtp.DataResult, error) {
@@ -226,12 +247,12 @@ func bdatFinalReplies(ctx context.Context, c *Client, recipients []string, first
 	lmtp := c.conn.options.LMTP
 	c.conn.mu.Unlock()
 	if !lmtp {
-		if err := unexpectedReply("BDAT", first, c.conn.enhancedStatusCodes(), 250); err != nil {
-			return nil, err
-		}
-		return bdatResult(recipients, first, c), nil
+		return c.finalResult("BDAT", recipients, first)
 	}
 
+	if err := c.undecidedReply("BDAT", first); err != nil {
+		return nil, err
+	}
 	result := make(smtp.DataResult, len(recipients))
 	result[0] = bdatRecipientResult(recipients[0], first, c)
 	for i := 1; i < len(recipients); i++ {
@@ -243,6 +264,9 @@ func bdatFinalReplies(ctx context.Context, c *Client, recipients []string, first
 			// The replies already read are authoritative for their
 			// recipients; the rest may or may not have been delivered.
 			return authoritativePrefix(result, i), finalStatusUnknownStream("BDAT", err)
+		}
+		if err := c.undecidedReply("BDAT", reply); err != nil {
+			return authoritativePrefix(result, i), err
 		}
 		result[i] = bdatRecipientResult(recipients[i], reply, c)
 	}
@@ -287,12 +311,4 @@ func (c *Client) writeBDATChunk(ctx context.Context, chunk []byte, last bool) er
 		return err
 	}
 	return nil
-}
-
-func bdatResult(recipients []string, reply smtpwire.Reply, c *Client) smtp.DataResult {
-	result := make(smtp.DataResult, len(recipients))
-	for i, recipient := range recipients {
-		result[i] = bdatRecipientResult(recipient, reply, c)
-	}
-	return result
 }

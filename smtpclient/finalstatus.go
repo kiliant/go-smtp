@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	smtp "github.com/kiliant/go-smtp"
+	"github.com/kiliant/go-smtp/internal/smtpwire"
 )
 
 // ErrFinalStatusUnknown reports that the operation completing a mail
@@ -22,9 +23,14 @@ import (
 // context.Canceled), for example, still reports true after a cancellation.
 //
 // A failure while sending ordinary DATA content, a non-LAST BDAT chunk or a
-// non-LAST BURL cannot complete a transaction and does not carry it. A final
-// reply received for an SMTP transaction is authoritative and does not carry
-// it either.
+// non-LAST BURL cannot complete a transaction and does not carry it.
+//
+// A final reply is read by its first digit (RFC 5321 §4.2): any 2yz accepts
+// the message, 4yz and 5yz refuse it, and none of these carries the sentinel.
+// Any other reply, such as a second 354, decides nothing although the server
+// has the whole message. It carries the sentinel, the error keeps the reply's
+// code and text, and the connection is closed, because the replies that
+// follow could no longer be matched to commands.
 //
 // Together with smtp.DataResult this forms a three-way contract that every
 // call completing a mail transaction keeps:
@@ -39,10 +45,10 @@ import (
 // returns a nil result; a nil error then only means the operation was
 // accepted, and a non-nil error never wraps ErrFinalStatusUnknown.
 //
-// In LMTP mode (RFC 2033) a reply is authoritative for the recipient it
-// answers. When the per-recipient reply stream ends early, including with a
-// session-level 421 reply, the replies already received are returned as the
-// prefix. When the replies cannot be matched to recipients with confidence,
+// In LMTP mode (RFC 2033) a 2yz, 4yz or 5yz reply is authoritative for the
+// recipient it answers. When the per-recipient reply stream ends early,
+// including with a session-level 421 reply or one that decides nothing, the
+// replies already received are returned as the prefix. When the replies cannot be matched to recipients with confidence,
 // for example because the server sent more replies than accepted recipients,
 // the result is nil and the status of every recipient is unknown. A later
 // release may return authoritative results where it can prove the match.
@@ -83,7 +89,8 @@ func finalStatusUnknown(command string, err error) error {
 // finalStatusUnknownStream classifies a failure that ends an RFC 2033
 // per-recipient reply stream early. Unlike finalStatusUnknown it wraps a
 // coded reply too: a session-level 421 answers no recipient, so the
-// recipients still waiting for a reply have unknown status. An *smtp.Error
+// recipients still waiting for a reply have unknown status. undecidedReply
+// uses it for the same reason. An *smtp.Error
 // keeps its Command, Code, Enhanced and Text, so IsTransient still works, and
 // gains the classification beneath them; any other error, such as a context
 // error, is wrapped in a new *smtp.Error for command.
@@ -100,6 +107,36 @@ func finalStatusUnknownStream(command string, err error) error {
 		return &classified
 	}
 	return &smtp.Error{Command: command, Err: &finalStatusUnknownError{cause: err}}
+}
+
+// undecidedReply returns nil when reply, received after the operation
+// completing a transaction, settles the message: 2yz, 4yz or 5yz. For any
+// other reply it closes the connection and returns the reply as an error
+// wrapping ErrFinalStatusUnknown.
+func (c *Client) undecidedReply(command string, reply smtpwire.Reply) error {
+	switch reply.Code / 100 {
+	case 2, 4, 5:
+		return nil
+	}
+	c.conn.poison()
+	return finalStatusUnknownStream(command, replyError(command, reply, c.conn.enhancedStatusCodes()))
+}
+
+// finalResult turns the single final reply of an SMTP transaction into one
+// result per recipient, or into the error it reports.
+func (c *Client) finalResult(command string, recipients []string, reply smtpwire.Reply) (smtp.DataResult, error) {
+	if err := c.undecidedReply(command, reply); err != nil {
+		return nil, err
+	}
+	final := replyError(command, reply, c.conn.enhancedStatusCodes())
+	if reply.Code/100 != 2 {
+		return nil, final
+	}
+	result := make(smtp.DataResult, len(recipients))
+	for i, recipient := range recipients {
+		result[i] = smtp.RecipientResult{Recipient: recipient, Command: command, Code: final.Code, Enhanced: final.Enhanced, Text: final.Text}
+	}
+	return result, nil
 }
 
 // authoritativePrefix returns the first n per-recipient results, the ones

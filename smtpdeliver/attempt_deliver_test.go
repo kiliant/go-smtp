@@ -1023,7 +1023,7 @@ func TestReview2OddFinalReplyIsIndeterminate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if out := res.Destinations[0].Recipients[0]; out.Disposition != tc.want || out.Attempt != 0 || out.Reply == nil {
+			if out := res.Destinations[0].Recipients[0]; out.Disposition != tc.want || out.Attempt != 0 || !finalReplyRecorded(out, tc.final) {
 				t.Errorf("outcome = %+v, want %s from mx1", out, tc.want)
 			}
 			if p2.sessionCount() != 0 {

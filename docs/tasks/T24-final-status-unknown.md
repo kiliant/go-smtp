@@ -56,8 +56,11 @@ replace the cause.
 | `BURL` (`ext_b_burl.go`) | failure after sending a `BURL … LAST` command, until its reply is read | non-LAST `BURL` |
 | LMTP `DATA` and LMTP BDAT LAST (`lmtp.go`, `ext_a_transport.go`) | stream failure after `k` of `n` per-recipient replies | — |
 
-A **received** final reply, positive or negative, is authoritative and never
-carries the sentinel. That also holds when the reply is a 4yz or 5yz code.
+A **received** 2yz, 4yz or 5yz final reply is authoritative and never carries
+the sentinel. Any 2yz accepts the message, not only 250 (RFC 5321 §4.2.5). A
+final reply of any other class decides nothing: it carries the sentinel, keeps
+its code and text, and closes the connection. This paragraph was corrected
+after the T29 review, before the first release with the sentinel.
 
 When in doubt, a write failure counts as "may have reached the peer". A buffered
 writer cannot prove that zero bytes left the host.

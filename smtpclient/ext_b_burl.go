@@ -26,9 +26,12 @@ type BURLOptions struct {
 // copied to every result. A non-LAST BURL returns an empty result and leaves
 // the transaction open for another BURL or BDAT command.
 //
-// A failure after a BURL carrying LAST may have been sent, and before its
-// reply was received, wraps ErrFinalStatusUnknown: the server may have
+// A failure after a BURL carrying LAST may have been sent, and before its 2yz,
+// 4yz or 5yz reply was received, wraps ErrFinalStatusUnknown: the server may have
 // accepted the message.
+//
+// A refused non-LAST BURL fails the whole transaction (RFC 4468 §3.2): content
+// is refused until Reset.
 //
 // RFC 4468 defines BURL only for SMTP Message Submission. BURL is rejected
 // locally in LMTP mode even if the peer advertises the extension token.
@@ -75,24 +78,14 @@ func (c *Client) BURL(ctx context.Context, url string, opts *BURLOptions) (smtp.
 		}
 		c.conn.mu.Unlock()
 	}
-	if err := unexpectedReply("BURL", reply, c.conn.enhancedStatusCodes(), 250); err != nil {
+	if !last {
+		err := unexpectedReply("BURL", reply, c.conn.enhancedStatusCodes(), 250)
+		if err != nil {
+			c.failTransaction()
+		}
 		return nil, err
 	}
-	if !last {
-		return nil, nil
-	}
-	result := make(smtp.DataResult, len(recipients))
-	final := replyError("BURL", reply, c.conn.enhancedStatusCodes())
-	for i, recipient := range recipients {
-		result[i] = smtp.RecipientResult{
-			Recipient: recipient,
-			Command:   "BURL",
-			Code:      final.Code,
-			Enhanced:  final.Enhanced,
-			Text:      final.Text,
-		}
-	}
-	return result, nil
+	return c.finalResult("BURL", recipients, reply)
 }
 
 // burlLocked sends one BURL command and reads its reply. BURL LAST completes

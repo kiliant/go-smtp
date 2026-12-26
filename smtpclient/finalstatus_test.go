@@ -678,3 +678,396 @@ func TestBURLOverlongCommandIsRejectedBeforeWrite(t *testing.T) {
 		t.Errorf("NOOP after a locally rejected BURL: %v", err)
 	}
 }
+
+// testContext bounds a scripted exchange. Peer and client share an unbuffered
+// pipe, so when they disagree about whose turn it is, both would block.
+func testContext(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// finalOp is one operation that completes a transaction, driven against a
+// scripted peer that answers it with final.
+type finalOp struct {
+	command    string
+	lmtp       bool
+	extensions []string
+	receive    func(p *scriptPeer)
+	send       func(ctx context.Context, c *Client) (smtp.DataResult, error)
+}
+
+func finalOps() []finalOp {
+	var ops []finalOp
+	for _, lmtp := range []bool{false, true} {
+		ops = append(ops, finalOp{"DATA", lmtp, nil, func(p *scriptPeer) {
+			p.expect("DATA")
+			p.send("354 go ahead\r\n")
+			p.readThrough("\r\n.\r\n")
+		}, func(ctx context.Context, c *Client) (smtp.DataResult, error) {
+			return c.Data(ctx, strings.NewReader("body\r\n"), nil)
+		}}, finalOp{"BDAT", lmtp, chunking, func(p *scriptPeer) {
+			p.readThrough("BDAT 6 LAST\r\nabcdef")
+		}, func(ctx context.Context, c *Client) (smtp.DataResult, error) {
+			return c.Data(ctx, strings.NewReader("abcdef"), &DataOptions{UseChunking: true})
+		}})
+	}
+	return append(ops, finalOp{"BURL", false, burlExtensions, func(p *scriptPeer) {
+		p.expect("BURL " + burlURL + " LAST")
+	}, func(ctx context.Context, c *Client) (smtp.DataResult, error) {
+		return c.BURL(ctx, burlURL, nil)
+	}})
+}
+
+// requireUndecidedReply asserts the shape of a received 354 that settled
+// nothing: the sentinel together with the reply itself.
+func requireUndecidedReply(t *testing.T, err error, command string) {
+	t.Helper()
+	var smtpErr *smtp.Error
+	if !errors.Is(err, ErrFinalStatusUnknown) || !errors.As(err, &smtpErr) {
+		t.Fatalf("error = %v, want an *smtp.Error wrapping ErrFinalStatusUnknown", err)
+	}
+	if smtpErr.Command != command || smtpErr.Code != 354 || !strings.Contains(smtpErr.Text, "again") {
+		t.Errorf("error = %#v, want the 354 to %s", smtpErr, command)
+	}
+}
+
+func TestFinalReplyIsReadByItsFirstDigit(t *testing.T) {
+	recipients := []string{"one@example.test", "two@example.test"}
+	for _, op := range finalOps() {
+		name := fmt.Sprintf("%s lmtp=%v ", op.command, op.lmtp)
+		t.Run(name+"252 accepts", func(t *testing.T) {
+			raw, done := startScriptPeer(t, func(p *scriptPeer) {
+				p.open(op.lmtp, op.extensions, recipients...)
+				op.receive(p)
+				p.send("252 accepted\r\n")
+				if op.lmtp {
+					p.send("252 accepted\r\n")
+				}
+				p.expect("NOOP")
+				p.send("250 usable\r\n")
+			})
+			defer done()
+			c := openScriptedTransaction(t, raw, op.lmtp, recipients...)
+			got, err := op.send(testContext(t), c)
+			if err != nil || len(got) != 2 || !got[0].Accepted() || got[1].Code != 252 || got[1].Command != op.command || got[1].Recipient != recipients[1] {
+				t.Errorf("result = %+v, %v; want both recipients accepted with 252", got, err)
+			}
+			if err := c.Noop(testContext(t), nil); err != nil {
+				t.Errorf("NOOP on the same session: %v", err)
+			}
+		})
+		t.Run(name+"354 decides nothing", func(t *testing.T) {
+			raw, done := startScriptPeer(t, func(p *scriptPeer) {
+				p.open(op.lmtp, op.extensions, recipients...)
+				op.receive(p)
+				// The real answer follows in the same segment. Read as the
+				// answer to NOOP, it would hide that the session is out of step.
+				p.send("354 5.0.0 again\r\n250 queued\r\n")
+				p.drain()
+			})
+			defer done()
+			c := openScriptedTransaction(t, raw, op.lmtp, recipients...)
+			got, err := op.send(testContext(t), c)
+			if got != nil {
+				t.Errorf("result = %+v, want nil", got)
+			}
+			requireUndecidedReply(t, err, op.command)
+			if err := c.Noop(testContext(t), nil); err == nil {
+				t.Error("NOOP succeeded on a session whose replies are out of step")
+			}
+		})
+	}
+}
+
+func TestLMTPUndecidedReplyKeepsThePrefix(t *testing.T) {
+	recipients := []string{"one@example.test", "two@example.test", "three@example.test"}
+	for _, op := range finalOps() {
+		if !op.lmtp {
+			continue
+		}
+		t.Run(op.command, func(t *testing.T) {
+			raw, done := startScriptPeer(t, func(p *scriptPeer) {
+				p.open(true, op.extensions, recipients...)
+				op.receive(p)
+				p.send("550 no\r\n", "354 again\r\n")
+			})
+			defer done()
+			c := openScriptedTransaction(t, raw, true, recipients...)
+			got, err := op.send(testContext(t), c)
+			if len(got) != 1 || got[0].Recipient != recipients[0] || got[0].Code != 550 {
+				t.Errorf("result = %+v, want only the first recipient's 550", got)
+			}
+			requireUndecidedReply(t, err, op.command)
+		})
+	}
+}
+
+// Before the content is complete a 2yz accepts nothing.
+func TestUnexpected2yzBeforeCompletionIsAnError(t *testing.T) {
+	t.Run("DATA command", func(t *testing.T) {
+		raw, done := startScriptPeer(t, func(p *scriptPeer) {
+			p.open(false, nil, "one@example.test")
+			p.expect("DATA")
+			p.send("250 ok\r\n")
+		})
+		defer done()
+		c := openScriptedTransaction(t, raw, false, "one@example.test")
+		got, err := c.Data(testContext(t), strings.NewReader("body"), nil)
+		if got != nil {
+			t.Errorf("result = %+v, want nil", got)
+		}
+		requireFinalStatusKnown(t, err)
+	})
+	t.Run("non-LAST BDAT", func(t *testing.T) {
+		raw, done := startScriptPeer(t, func(p *scriptPeer) {
+			p.open(false, chunking, "one@example.test")
+			p.readThrough("BDAT 4\r\nabcd")
+			p.send("252 hmm\r\n")
+		})
+		defer done()
+		c := openScriptedTransaction(t, raw, false, "one@example.test")
+		got, err := c.Data(testContext(t), strings.NewReader("abcdef"), &DataOptions{UseChunking: true, ChunkSize: 4})
+		if got != nil {
+			t.Errorf("result = %+v, want nil", got)
+		}
+		requireFinalStatusKnown(t, err)
+	})
+	t.Run("non-LAST BURL", func(t *testing.T) {
+		raw, done := startScriptPeer(t, func(p *scriptPeer) {
+			p.open(false, burlExtensions, "one@example.test")
+			p.expect("BURL " + burlURL)
+			p.send("252 hmm\r\n")
+		})
+		defer done()
+		c := openScriptedTransaction(t, raw, false, "one@example.test")
+		_, err := c.BURL(testContext(t), burlURL, &BURLOptions{})
+		requireFinalStatusKnown(t, err)
+		// The server fails the whole transaction (RFC 4468 §3.2).
+		if _, err := c.BURL(testContext(t), burlURL, nil); err == nil || !strings.Contains(err.Error(), "Reset") {
+			t.Errorf("BURL LAST after a refused BURL: %v; want a local error naming Reset", err)
+		}
+	})
+}
+
+// A source that fails with io.ErrUnexpectedEOF, a truncated file for example,
+// must not be mistaken for one that ended: BDAT LAST would commit the half.
+func TestBDATTruncatedSourceIsNotCompleted(t *testing.T) {
+	for _, content := range []string{"", "ab", "abcd", "abcdef"} {
+		t.Run(fmt.Sprintf("%d octets", len(content)), func(t *testing.T) {
+			raw, done := startScriptPeer(t, func(p *scriptPeer) {
+				p.open(false, chunking, "one@example.test")
+				if len(content) >= 4 {
+					p.readThrough("BDAT 4\r\nabcd")
+					p.send("250 chunk ok\r\n")
+				}
+				// Nothing but the caller's RSET may follow.
+				p.expect("RSET")
+				p.send("250 reset\r\n")
+			})
+			defer done()
+			c := openScriptedTransaction(t, raw, false, "one@example.test")
+			source := io.MultiReader(strings.NewReader(content), &failingReader{io.ErrUnexpectedEOF})
+			got, err := c.Data(testContext(t), source, &DataOptions{UseChunking: true, ChunkSize: 4})
+			if got != nil || !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Errorf("Data = %+v, %v; want nil and io.ErrUnexpectedEOF", got, err)
+			}
+			if errors.Is(err, ErrFinalStatusUnknown) {
+				t.Errorf("%v carries ErrFinalStatusUnknown although no LAST chunk was sent", err)
+			}
+			if err := c.Reset(testContext(t), nil); err != nil {
+				t.Errorf("RSET: %v", err)
+			}
+		})
+	}
+}
+
+// RcptBatch documents that an error which is neither an *smtp.Error nor a
+// context error means nothing was sent. An over-long command late in the
+// batch used to be refused only after the ones before it had been written.
+func TestRcptBatchLocalRefusalSendsNothing(t *testing.T) {
+	long := smtp.RcptOptions{Delivery: &smtp.RecipientDeliveryOptions{DSN: &smtp.DSNRcptOptions{OriginalType: "rfc822", Original: strings.Repeat("a", 70*1024)}}}
+	unadvertised := smtp.RcptOptions{Extra: []smtp.Param{{Keyword: "X-NEW"}}}
+	for name, bad := range map[string]Recipient{
+		"over-long command":      {Address: "two@example.test", Options: &long},
+		"unadvertised parameter": {Address: "two@example.test", Options: &unadvertised},
+		"malformed path":         {Address: "two@example.test\r\nDATA"},
+		"tab in path":            {Address: "two\t@example.test"},
+		"DEL in path":            {Address: "two\x7f@example.test"},
+		"empty path":             {},
+	} {
+		for _, extensions := range [][]string{{"DSN"}, {"DSN", "PIPELINING"}} {
+			t.Run(fmt.Sprintf("%s, %v", name, extensions), func(t *testing.T) {
+				raw, done := startScriptPeer(t, func(p *scriptPeer) {
+					p.open(false, extensions)
+					p.expect("RCPT TO:<one@example.test>")
+					p.send("250 ok\r\n")
+				})
+				defer done()
+				c := openScriptedTransaction(t, raw, false)
+				result, err := c.RcptBatch(testContext(t), []Recipient{{Address: "one@example.test"}, bad}, nil)
+				var smtpErr *smtp.Error
+				if err == nil || result != nil || errors.As(err, &smtpErr) {
+					t.Fatalf("RcptBatch = %+v, %v; want a local error", result, err)
+				}
+				// The transaction is untouched: the good recipient can be sent
+				// now, and its RCPT is the first one the server sees.
+				if err := c.Rcpt(testContext(t), "one@example.test", nil, nil); err != nil {
+					t.Errorf("RCPT after a refused batch: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// scriptedReader returns one step per Read call.
+type scriptedReader struct {
+	steps []readStep
+}
+
+type readStep struct {
+	data string
+	err  error
+}
+
+func (r *scriptedReader) Read(p []byte) (int, error) {
+	if len(r.steps) == 0 {
+		return 0, io.EOF
+	}
+	step := r.steps[0]
+	r.steps = r.steps[1:]
+	return copy(p, step.data), step.err
+}
+
+func TestBDATChunkFraming(t *testing.T) {
+	broken := errors.New("disk error")
+	for _, tc := range []struct {
+		name  string
+		steps []readStep
+		want  []string // chunks as "BDAT …\r\n<octets>"
+		err   error
+	}{
+		{"empty", nil, []string{"BDAT 0 LAST\r\n"}, nil},
+		{"short, EOF separate", []readStep{{"ab", nil}}, []string{"BDAT 2 LAST\r\nab"}, nil},
+		{"short, EOF with the bytes", []readStep{{"ab", io.EOF}}, []string{"BDAT 2 LAST\r\nab"}, nil},
+		{"full chunk, EOF separate", []readStep{{"abcd", nil}}, []string{"BDAT 4\r\nabcd", "BDAT 0 LAST\r\n"}, nil},
+		{"full chunk, EOF with the bytes", []readStep{{"abcd", io.EOF}}, []string{"BDAT 4 LAST\r\nabcd"}, nil},
+		{"two chunks, EOF with the bytes", []readStep{{"abcd", nil}, {"ef", nil}, {"gh", io.EOF}}, []string{"BDAT 4\r\nabcd", "BDAT 4 LAST\r\nefgh"}, nil},
+		{"one octet at a time", []readStep{{"a", nil}, {"b", nil}, {"", nil}, {"c", nil}, {"d", nil}, {"e", io.EOF}}, []string{"BDAT 4\r\nabcd", "BDAT 1 LAST\r\ne"}, nil},
+		{"error with a full chunk", []readStep{{"abcd", broken}}, nil, broken},
+		{"error with a short chunk", []readStep{{"abcd", nil}, {"ef", broken}}, []string{"BDAT 4\r\nabcd"}, broken},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, done := startScriptPeer(t, func(p *scriptPeer) {
+				p.open(false, chunking, "one@example.test")
+				for _, chunk := range tc.want {
+					got := make([]byte, len(chunk))
+					if _, err := io.ReadFull(p.r, got); err != nil || string(got) != chunk {
+						t.Errorf("server read %q, %v; want %q", got, err, chunk)
+						return
+					}
+					p.send("250 ok\r\n")
+				}
+				p.expect("RSET")
+				p.send("250 reset\r\n")
+			})
+			defer done()
+			c := openScriptedTransaction(t, raw, false, "one@example.test")
+			got, err := c.Data(testContext(t), &scriptedReader{tc.steps}, &DataOptions{UseChunking: true, ChunkSize: 4})
+			if !errors.Is(err, tc.err) || (err == nil) != (len(got) == 1) {
+				t.Errorf("Data = %+v, %v; want error %v", got, err, tc.err)
+			}
+			if err := c.Reset(testContext(t), nil); err != nil {
+				t.Errorf("RSET: %v", err)
+			}
+		})
+	}
+}
+
+// Content sent after part of a message would be appended to that part: the
+// server would store "abcdWHOLE" and report success.
+func TestFailedBDATNeedsReset(t *testing.T) {
+	opts := &DataOptions{UseChunking: true, ChunkSize: 4}
+	broken := errors.New("disk error")
+	for _, tc := range []struct {
+		name   string
+		reply  string
+		source io.Reader
+	}{
+		{"source fails after a chunk", "250 ok\r\n", &scriptedReader{[]readStep{{"abcd", nil}, {"", broken}}}},
+		{"server refuses a chunk", "452 full\r\n", strings.NewReader("abcdef")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, done := startScriptPeer(t, func(p *scriptPeer) {
+				p.open(false, []string{"CHUNKING", "BURL imap"}, "one@example.test")
+				p.readThrough("BDAT 4\r\nabcd")
+				p.send(tc.reply)
+				p.expect("NOOP")
+				p.send("250 alive\r\n")
+				p.expect("RSET")
+				p.send("250 reset\r\n")
+				p.expect("MAIL FROM:<sender@example.test>")
+				p.send("250 ok\r\n")
+				p.expect("RCPT TO:<one@example.test>")
+				p.send("250 ok\r\n")
+				p.readThrough("BDAT 4\r\nWHOL")
+				p.send("250 ok\r\n")
+				p.readThrough("BDAT 1 LAST\r\nE")
+				p.send("250 queued\r\n")
+			})
+			defer done()
+			ctx := testContext(t)
+			c := openScriptedTransaction(t, raw, false, "one@example.test")
+			if _, err := c.Data(ctx, tc.source, opts); err == nil {
+				t.Fatal("Data succeeded")
+			}
+			// All of these fail locally: the server's next line is the NOOP.
+			_, chunked := c.Data(ctx, strings.NewReader("WHOLE"), opts)
+			_, plain := c.Data(ctx, strings.NewReader("WHOLE"), nil)
+			_, burl := c.BURL(ctx, burlURL, nil)
+			for name, err := range map[string]error{
+				"BDAT": chunked, "DATA": plain, "BURL": burl,
+				"RCPT": c.Rcpt(ctx, "two@example.test", nil, nil),
+				"MAIL": c.Mail(ctx, "sender@example.test", nil, nil),
+			} {
+				if err == nil || !strings.Contains(err.Error(), "Reset") {
+					t.Errorf("%s after a failed transfer: %v; want a local error naming Reset", name, err)
+				}
+			}
+			if err := c.Noop(ctx, nil); err != nil {
+				t.Errorf("NOOP: %v", err)
+			}
+			if err := c.Reset(ctx, nil); err != nil {
+				t.Fatalf("RSET: %v", err)
+			}
+			if err := c.Mail(ctx, "sender@example.test", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Rcpt(ctx, "one@example.test", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := c.Data(ctx, strings.NewReader("WHOLE"), opts); err != nil || len(got) != 1 {
+				t.Errorf("Data after Reset = %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+// Nothing was sent when the source fails before its first chunk is full, so
+// the transaction is still clean and the caller may try again.
+func TestBDATSourceFailureBeforeFirstChunkKeepsTransaction(t *testing.T) {
+	raw, done := startScriptPeer(t, func(p *scriptPeer) {
+		p.open(false, chunking, "one@example.test")
+		p.readThrough("BDAT 2 LAST\r\nok")
+		p.send("250 queued\r\n")
+	})
+	defer done()
+	c := openScriptedTransaction(t, raw, false, "one@example.test")
+	opts := &DataOptions{UseChunking: true, ChunkSize: 4}
+	if _, err := c.Data(testContext(t), &scriptedReader{[]readStep{{"ab", errors.New("disk error")}}}, opts); err == nil {
+		t.Fatal("Data succeeded")
+	}
+	if got, err := c.Data(testContext(t), strings.NewReader("ok"), opts); err != nil || len(got) != 1 {
+		t.Errorf("second Data = %+v, %v", got, err)
+	}
+}

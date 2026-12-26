@@ -13,6 +13,11 @@ const (
 	stateTLS
 	stateAuthenticated
 	stateTransaction
+	// stateTransactionFailed is a transaction that holds part of a message
+	// that will not be completed. More content would be appended to that part,
+	// so only RSET leads out of it (RFC 3030 §2,
+	// RFC 4468 §3.2).
+	stateTransactionFailed
 	stateClosed
 )
 
@@ -28,10 +33,22 @@ func (s sessionState) String() string {
 		return "authenticated"
 	case stateTransaction:
 		return "transaction"
+	case stateTransactionFailed:
+		return "in a failed transaction; call Reset first"
 	case stateClosed:
 		return "closed"
 	default:
 		return "unknown"
+	}
+}
+
+// failTransaction marks the open transaction once the server holds part of a
+// message that will not be completed.
+func (c *Client) failTransaction() {
+	c.conn.mu.Lock()
+	defer c.conn.mu.Unlock()
+	if c.conn.state == stateTransaction {
+		c.conn.state = stateTransactionFailed
 	}
 }
 

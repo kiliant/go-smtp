@@ -16,6 +16,7 @@ import (
 	"time"
 
 	smtp "github.com/kiliant/go-smtp"
+	"github.com/kiliant/go-smtp/smtpclient"
 )
 
 func TestHostileManyEqualPreferenceMX(t *testing.T) {
@@ -126,6 +127,27 @@ func TestHostileGarbageAfterDataReply(t *testing.T) {
 	}
 }
 
+// finalReplyRecorded reports whether out shows the server's final reply where
+// a caller looks for it: in Reply when it decided the recipient, and in Cause,
+// with ErrFinalStatusUnknown, when it decided nothing.
+func finalReplyRecorded(out RecipientOutcome, final string) bool {
+	if out.Disposition != DispositionIndeterminate {
+		return out.Reply != nil && strings.HasPrefix(final, fmt.Sprint(out.Reply.Code))
+	}
+	return out.Reply == nil && errors.Is(out.Cause, smtpclient.ErrFinalStatusUnknown) && strings.Contains(out.Cause.Error(), final[:3])
+}
+
+// TestContentDecisionUnknownClass: smtpclient reports a final reply outside
+// 2yz, 4yz and 5yz as unknown before it gets here. Should one arrive anyway,
+// it must not count as a refusal, which another MX could then repeat.
+func TestContentDecisionUnknownClass(t *testing.T) {
+	for _, code := range []int{0, 100, 354, 399} {
+		if got := contentDecision(0, &smtp.RecipientResult{Code: code}); got.disposition != DispositionIndeterminate {
+			t.Errorf("code %d: %s, want indeterminate", code, got.disposition)
+		}
+	}
+}
+
 // TestHostileOddFinalReply: a final reply that is not 2yz, 4yz or 5yz refuses
 // nothing, so the message must not be offered to another MX.
 func TestHostileOddFinalReply(t *testing.T) {
@@ -150,7 +172,7 @@ func TestHostileOddFinalReply(t *testing.T) {
 				t.Fatal(err)
 			}
 			out := res.Destinations[0].Recipients[0]
-			if out.Disposition != tc.want || out.Attempt != 0 || out.Reply == nil {
+			if out.Disposition != tc.want || out.Attempt != 0 || !finalReplyRecorded(out, tc.final) {
 				t.Errorf("outcome = %+v, want %s from the first MX with its reply", out, tc.want)
 			}
 			if p2.sessionCount() != 0 {

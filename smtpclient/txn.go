@@ -3,7 +3,6 @@ package smtpclient
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/kiliant/go-smtp/internal/smtpwire"
@@ -63,7 +62,7 @@ func (c *Client) Reset(ctx context.Context, opts *ResetOptions) error {
 	}
 	c.conn.opMu.Lock()
 	defer c.conn.opMu.Unlock()
-	reply, err := c.commandLocked(ctx, "RSET", nil, c.conn.mailTimeout, stateGreeted, stateTLS, stateAuthenticated, stateTransaction)
+	reply, err := c.commandLocked(ctx, "RSET", nil, c.conn.mailTimeout, stateGreeted, stateTLS, stateAuthenticated, stateTransaction, stateTransactionFailed)
 	if err != nil {
 		return err
 	}
@@ -75,7 +74,7 @@ func (c *Client) Reset(ctx context.Context, opts *ResetOptions) error {
 		// transactionBase is only meaningful once a transaction is open; RSET
 		// issued outside one (now permitted, matching Noop) must not replace
 		// the current state with a stale or zero-value transactionBase.
-		if c.conn.state == stateTransaction {
+		if c.conn.state == stateTransaction || c.conn.state == stateTransactionFailed {
 			c.conn.state = c.conn.transactionBase
 		}
 		c.conn.recipients = nil
@@ -92,7 +91,7 @@ func (c *Client) Noop(ctx context.Context, opts *NoopOptions) error {
 	if c == nil || c.conn == nil {
 		return errNilClient
 	}
-	reply, err := c.command(ctx, "NOOP", nil, c.conn.mailTimeout, stateGreeted, stateTLS, stateAuthenticated, stateTransaction)
+	reply, err := c.command(ctx, "NOOP", nil, c.conn.mailTimeout, stateGreeted, stateTLS, stateAuthenticated, stateTransaction, stateTransactionFailed)
 	if err != nil {
 		return err
 	}
@@ -123,8 +122,10 @@ func (c *Client) Quit(ctx context.Context, opts *QuitOptions) error {
 }
 
 func validatePath(path string) (string, error) {
-	if strings.ContainsAny(path, "\r\n\x00<>") {
-		return "", errors.New("smtpclient: path contains SMTP command framing")
+	for i := 0; i < len(path); i++ {
+		if c := path[i]; c < 0x20 || c == 0x7f || c == '<' || c == '>' {
+			return "", errors.New("smtpclient: path contains SMTP command framing or a control character")
+		}
 	}
 	return "<" + path + ">", nil
 }

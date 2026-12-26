@@ -40,6 +40,9 @@ func readLMTPFinalReplies(ctx context.Context, c *Client, recipients []string) (
 			// recipients; the rest may or may not have been delivered.
 			return authoritativePrefix(result, i), true, finalStatusUnknownStream("DATA", err)
 		}
+		if err := c.undecidedReply("DATA", reply); err != nil {
+			return authoritativePrefix(result, i), true, err
+		}
 		errReply := replyError("DATA", reply, c.conn.enhancedStatusCodes())
 		result[i] = smtp.RecipientResult{
 			Recipient: recipient,
