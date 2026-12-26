@@ -33,9 +33,10 @@ type fakePeer struct {
 	dropAfterDot bool
 	// dropOnDATA closes the connection on the DATA command, before 354.
 	dropOnDATA bool
-	// ehlo, startTLS and dataCommand replace the default replies when set;
+	// ehlo, helo, startTLS and dataCommand replace the default replies when set;
 	// an empty ehlo result keeps the default. A 421 also ends the session.
 	ehlo        func(tlsActive bool) string
+	helo        string
 	startTLS    string
 	dataCommand string
 	// dropInHandshake closes the connection after the 220 to STARTTLS.
@@ -150,6 +151,12 @@ func (p *fakePeer) serve(conn net.Conn) {
 		p.mu.Unlock()
 		verb := strings.ToUpper(strings.SplitN(line, " ", 2)[0])
 		switch verb {
+		case "HELO":
+			if p.helo != "" {
+				write(p.helo)
+				continue
+			}
+			write("250 " + "peer.test")
 		case "EHLO":
 			if p.ehlo != nil {
 				if reply := p.ehlo(tlsActive); reply != "" {

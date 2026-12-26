@@ -152,7 +152,7 @@ func (d *Deliverer) runAttempt(ctx context.Context, in attemptInput) attemptOutc
 	})
 	if err != nil {
 		stage := StageGreeting
-		if failedCommand(err) == "EHLO" {
+		if failedHello(err) {
 			stage = StageHello
 		}
 		return fail(stage, err, failureOther)
@@ -176,7 +176,7 @@ func (d *Deliverer) runAttempt(ctx context.Context, in attemptInput) attemptOutc
 			// the same address (DELIVERY-DESIGN.md §6). StartTLS also covers
 			// the EHLO repeated over TLS (RFC 3207 §4.2).
 			stage := StageTLS
-			if failedCommand(err) == "EHLO" {
+			if failedHello(err) {
 				stage = StageHello
 			}
 			return fail(stage, err, classifyTLSFailure(err))
@@ -344,13 +344,11 @@ func receivedReply(err error) *smtp.Error {
 	return nil
 }
 
-// failedCommand names the command whose failure err reports, or "".
-func failedCommand(err error) string {
+// failedHello reports whether err is the failure of EHLO, or of the HELO
+// smtpclient falls back to (RFC 5321 §3.2).
+func failedHello(err error) bool {
 	var e *smtp.Error
-	if errors.As(err, &e) {
-		return e.Command
-	}
-	return ""
+	return errors.As(err, &e) && (e.Command == "EHLO" || e.Command == "HELO")
 }
 
 // classifyTLSFailure sorts a STARTTLS failure for the REQUIRETLS rule: an
@@ -583,6 +581,11 @@ func (s *sourceReader) Read(p []byte) (int, error) {
 		s.eof = true
 	case err != nil:
 		s.err = err
+		// Never the bare error: io.ReadFull reports a short last chunk as
+		// io.ErrUnexpectedEOF, so BDAT chunking would take that error from
+		// the source, a truncated spool file say, for the end of the content
+		// and complete half a message.
+		return n, fmt.Errorf("%w: %w", errMessageSource, err)
 	}
 	return n, err
 }

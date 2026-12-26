@@ -25,9 +25,9 @@ type Request struct {
 	// never modified. Its Transport.Size, if set, must agree with
 	// Message.Size.
 	//
-	// Not every MX host supports every parameter. SIZE (RFC 1870) and the DSN
-	// parameters (RFC 3461) are left out for a server that does not advertise
-	// them. Any other parameter a server does not advertise is never sent to
+	// Not every MX host supports every parameter. SIZE (RFC 1870) and the
+	// parameters in Delivery.DSN (RFC 3461) are left out for a server that
+	// does not advertise them. Any other parameter a server does not advertise is never sent to
 	// it: the attempt on that server fails and the next candidate is tried.
 	//
 	// Extra must not set SIZE, BODY, SMTPUTF8 or REQUIRETLS. These decide
@@ -73,8 +73,8 @@ type Recipient struct {
 	// MailOptions.Transport.SMTPUTF8 (RFC 6531 §3.2).
 	Address string
 	// Options carries RCPT TO parameters (RFC 5321 §4.1.1.3). It is never
-	// modified. The DSN parameters (RFC 3461) are left out for a server that
-	// does not advertise DSN. Any other parameter a server does not advertise
+	// modified. The parameters in Delivery.DSN (RFC 3461) are left out for a
+	// server that does not advertise DSN. Any other parameter a server does not advertise
 	// is never sent to it: this recipient alone fails on that server and
 	// stays pending for the next candidate.
 	Options *smtp.RcptOptions
@@ -268,10 +268,8 @@ func validateParams(where string, params []smtp.Param) error {
 				return fmt.Errorf("smtpdeliver: %s[%d] has an invalid keyword %q (RFC 5321 §4.1.2)", where, i, p.Keyword)
 			}
 		}
-		for j := 0; j < len(p.Value); j++ {
-			if c := p.Value[j]; c < 0x21 || c > 0x7e || c == '=' {
-				return fmt.Errorf("smtpdeliver: %s[%d] %s has an invalid value (RFC 5321 §4.1.2)", where, i, p.Keyword)
-			}
+		if !isParamValue(p.Value) {
+			return fmt.Errorf("smtpdeliver: %s[%d] %s has an invalid value (RFC 5321 §4.1.2)", where, i, p.Keyword)
 		}
 	}
 	return nil
