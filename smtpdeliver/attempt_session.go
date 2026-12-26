@@ -20,6 +20,7 @@ var (
 	errMessageSource           = errors.New("smtpdeliver: message source failed")
 	errUnexpectedRcptReply     = errors.New("smtpdeliver: RCPT accepted with a reply other than 250 or 251; the transaction is abandoned before content")
 	errResultMismatch          = errors.New("smtpdeliver: final replies cannot be matched to accepted recipients")
+	errOddFinalReply           = errors.New("smtpdeliver: the final reply neither accepts nor refuses the message; the server may have accepted it")
 	errNoSMTPUTF8              = errors.New("smtpdeliver: server does not support SMTPUTF8, which the message requires (RFC 6531 §3.5)")
 	errNo8BitMIME              = errors.New("smtpdeliver: server does not support the message's 8BITMIME or BINARYMIME body (RFC 6152 §3, RFC 3030)")
 )
@@ -375,14 +376,20 @@ func resultMatches(result smtp.DataResult, accepted []int, in attemptInput) bool
 	return true
 }
 
+// contentDecision maps a final reply to the end of the content. Only a 4yz or
+// 5yz reply says the server refused the message. Any other non-2yz reply, such
+// as a second 354, answers nothing: the server holds the complete content and
+// may accept it, so offering it to another MX could deliver it twice.
 func contentDecision(idx int, reply *smtp.RecipientResult) recipientDecision {
 	switch {
 	case reply.Code >= 200 && reply.Code < 300:
 		return recipientDecision{index: idx, disposition: DispositionDelivered, reply: reply}
 	case reply.Code >= 500:
 		return recipientDecision{index: idx, disposition: DispositionPermanent, reply: reply}
-	default:
+	case reply.Code >= 400:
 		return recipientDecision{index: idx, disposition: DispositionTemporary, reply: reply}
+	default:
+		return recipientDecision{index: idx, disposition: DispositionIndeterminate, reply: reply, cause: errOddFinalReply}
 	}
 }
 

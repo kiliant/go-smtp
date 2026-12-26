@@ -6,11 +6,17 @@ package smtpdeliver
 // exactly once.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,6 +32,7 @@ func FuzzRoutePlan(f *testing.F) {
 	f.Add([]byte{0, 1, 10, 'a', 20, 'b'}, "mx.sender.test", uint8(0), false)
 	f.Add([]byte{0, 0}, "", uint8(2), true)
 	f.Add([]byte{0, 1, 0, '.'}, "", uint8(1), false)
+	f.Add([]byte{0, 1, 10, 1, 20, 2}, "ok.example.com,"+strings.Repeat("a", 64)+".example.com,"+strings.Repeat("a.", 200)+"com", uint8(0), false)
 	f.Fuzz(func(t *testing.T, data []byte, hosts string, maxAddr uint8, dane bool) {
 		if len(data) < 2 {
 			return
@@ -164,6 +171,303 @@ func FuzzOutcomes(f *testing.F) {
 			}
 			if !o.final[i] {
 				t.Fatalf("outcome %d not final", i)
+			}
+		}
+	})
+}
+
+// FuzzLookupDANE feeds arbitrary TLSA answers to TLS discovery. Records may
+// authenticate a server only when a secure, found answer carried them, and an
+// answer whose validation failed is never permission to fall back.
+func FuzzLookupDANE(f *testing.F) {
+	f.Add(uint8(0), uint8(0), []byte{3, 1, 1}, uint8(32), false)
+	f.Add(uint8(0), uint8(2), []byte{3, 1, 1}, uint8(32), false)
+	f.Add(uint8(2), uint8(0), []byte{}, uint8(0), true)
+	f.Add(uint8(0), uint8(0), []byte{1, 1, 1, 2, 0, 0}, uint8(200), true)
+	f.Fuzz(func(t *testing.T, state, security uint8, records []byte, size uint8, lookupFails bool) {
+		answer := TLSALookup{State: fuzzStates[int(state)%len(fuzzStates)], Security: fuzzSecurity[int(security)%len(fuzzSecurity)]}
+		for i := 0; i+2 < len(records) && i < 60; i += 3 {
+			answer.Records = append(answer.Records, TLSA{Usage: records[i], Selector: records[i+1], MatchingType: records[i+2], Association: bytes.Repeat([]byte{records[i]}, int(size))})
+		}
+		var lookupErr error
+		if lookupFails {
+			lookupErr = errors.New("SERVFAIL")
+		}
+		fr := newFakeResolver(DNSSECSecure)
+		fr.setTLSA("_25._tcp.mx.example.com", answer, lookupErr)
+		d, err := New(&Options{Resolver: fr.resolver(), DANE: &DANEOptions{}, DisableLoopElimination: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		step := routeStep{host: routeHost{name: "mx.example.com", security: DNSSECSecure}, addr: netip.MustParseAddr("192.0.2.1"), addrSecurity: DNSSECSecure}
+		got, err := d.lookupDANE(context.Background(), "example.com", step)
+		if err != nil {
+			t.Fatalf("unexpected call error %v", err)
+		}
+		validated := answer.Security == DNSSECSecure || answer.Security == DNSSECInsecure
+		if (lookupFails || !validated) && got.err == nil {
+			t.Fatalf("a failed lookup (%v, security %q) was not a failure: %+v", lookupErr, answer.Security, got)
+		}
+		usable := 0
+		for _, r := range answer.Records {
+			if usableTLSA(r) {
+				usable++
+			}
+		}
+		secureFound := !lookupFails && answer.State == LookupFound && answer.Security == DNSSECSecure && len(answer.Records) > 0
+		switch got.state {
+		case daneUsable:
+			if !secureFound || len(got.records) != usable || usable == 0 {
+				t.Fatalf("usable records from %+v: %+v", answer, got)
+			}
+		case daneUnusable:
+			if !secureFound || usable != 0 {
+				t.Fatalf("state unusable for %+v", answer)
+			}
+		case daneNone:
+			if secureFound && got.err == nil {
+				t.Fatalf("a secure TLSA RRset was ignored: %+v", answer)
+			}
+		}
+	})
+}
+
+// policyTransport answers every policy fetch with one body.
+type policyTransport struct{ body string }
+
+func (p policyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/plain"}},
+		Body:       io.NopCloser(strings.NewReader(p.body)),
+		Request:    r,
+	}, nil
+}
+
+// FuzzDiscoverPolicy feeds arbitrary TXT answers and policy bodies to MTA-STS
+// discovery. A policy may apply only when exactly one STS record was found
+// and the body parses on its own.
+func FuzzDiscoverPolicy(f *testing.F) {
+	f.Add(uint8(0), uint8(1), "v=STSv1; id=a1;", enforcePolicy, false)
+	f.Add(uint8(0), uint8(1), "v=STSv1; id=a1;\nv=STSv1; id=a2;", enforcePolicy, false)
+	f.Add(uint8(1), uint8(1), "v=STSv1; id=a1;", enforcePolicy, false)
+	f.Add(uint8(2), uint8(5), "v=spf1 -all", "", true)
+	f.Fuzz(func(t *testing.T, state, security uint8, records, body string, lookupFails bool) {
+		answer := TXTLookup{State: fuzzStates[int(state)%len(fuzzStates)], Security: fuzzSecurity[int(security)%len(fuzzSecurity)]}
+		if records != "" {
+			answer.Records = strings.Split(records, "\n")
+		}
+		var lookupErr error
+		if lookupFails {
+			lookupErr = errors.New("SERVFAIL")
+		}
+		fr := newFakeResolver(DNSSECInsecure)
+		fr.setTXT("_mta-sts.example.com", answer, lookupErr)
+		d, err := New(&Options{
+			Resolver:               fr.resolver(),
+			HTTPClient:             &http.Client{Transport: policyTransport{body}},
+			MTASTS:                 &MTASTSOptions{Cache: NewMemoryPolicyCache(nil)},
+			DisableLoopElimination: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dec, err := d.mtasts.evaluate(context.Background(), "example.com", false)
+		if err != nil {
+			t.Fatalf("unexpected call error %v", err)
+		}
+		if dec.deferred {
+			t.Fatal("deferred without a cache failure")
+		}
+		if dec.policy == nil {
+			if dec.result.Applied {
+				t.Fatalf("applied without a policy: %+v", dec.result)
+			}
+			return
+		}
+		parsed, parseErr := parsePolicy([]byte(body))
+		if lookupFails || answer.State != LookupFound || countSTSCandidates(answer.Records) != 1 || parseErr != nil || parsed.Mode != dec.policy.Mode {
+			t.Fatalf("policy %+v applied from TXT %+v and body %q (parse error %v)", dec.policy, answer, body, parseErr)
+		}
+	})
+}
+
+// pumpConn is the server end of a net.Pipe that always drains its peer, as a
+// socket's receive buffer would. A server that writes while the client is
+// still writing then cannot deadlock, and no loopback port is used up.
+type pumpConn struct {
+	net.Conn
+	mu   sync.Mutex
+	cond *sync.Cond
+	buf  bytes.Buffer
+	err  error
+}
+
+func newPumpConn(conn net.Conn) *pumpConn {
+	c := &pumpConn{Conn: conn}
+	c.cond = sync.NewCond(&c.mu)
+	go func() {
+		b := make([]byte, 4096)
+		for {
+			n, err := conn.Read(b)
+			c.mu.Lock()
+			c.buf.Write(b[:n])
+			c.err = err
+			c.cond.Broadcast()
+			c.mu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return c
+}
+
+func (c *pumpConn) Read(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for c.buf.Len() == 0 && c.err == nil {
+		c.cond.Wait()
+	}
+	if c.buf.Len() > 0 {
+		return c.buf.Read(p)
+	}
+	return 0, c.err
+}
+
+// Replies a hostile server may choose from. Before the content each entry is
+// one reply: a server that sends extra replies to desynchronise the client
+// can as easily refuse a message it keeps, which no client can detect.
+var (
+	fuzzGreetings = []string{"220 ok", "220-multi\r\n220 line", "421 busy", "554 no", "garbage", "", "220"}
+	fuzzEHLO      = [][]string{nil, {"PIPELINING"}, {"PIPELINING", "ENHANCEDSTATUSCODES", "SIZE 10"}, {"STARTTLS"}, {"SIZE x", "\x00"}}
+	fuzzMail      = []string{"250 ok", "250 2.1.0 ok", "250-a\r\n250 b", "451 later", "550 no", "421 bye", "354 what", "25", "999 x", "251 ok"}
+	fuzzRcpt      = []string{"250 ok", "251 forwarded", "252 maybe", "450 later", "550 no", "552 full", "354 what", "2", "250-a\r\n550 b", "421 bye"}
+	fuzzFinal     = []string{"250 ok", "250 2.0.0 ok", "252 maybe", "200", "451 later", "554 no", "421 bye", "354 again", "300 x", "", "25x no", "999 x", "250-a\r\n451 b", "250 ok\r\n550 extra", "4"}
+)
+
+// FuzzDeliverReplies runs whole deliveries against up to three MX hosts whose
+// every reply the input chooses. Whatever the servers say, no recipient's
+// message may reach two servers that can have kept it, and an outcome other
+// than delivered or indeterminate promises that none did.
+func FuzzDeliverReplies(f *testing.F) {
+	f.Add(uint8(0), []byte{0, 1, 0, 0, 0, 0})
+	f.Add(uint8(1), []byte{0, 1, 0, 7, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0})
+	f.Add(uint8(2), []byte{0, 1, 0, 0, 0, 3, 4, 0, 1, 0, 0, 0, 0, 0})
+	f.Add(uint8(1), []byte{2, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0})
+	f.Fuzz(func(t *testing.T, n uint8, script []byte) {
+		next := func() int {
+			if len(script) == 0 {
+				return 0
+			}
+			b := script[0]
+			script = script[1:]
+			return int(b)
+		}
+		var rcpts []Recipient
+		for i := range int(n%3) + 1 {
+			rcpts = append(rcpts, Recipient{Address: fmt.Sprintf("r%d@example.com", i)})
+		}
+
+		var mu sync.Mutex
+		mayHaveKept := map[string]int{}
+		accepted := map[string]int{}
+		fr := newFakeResolver(DNSSECInsecure)
+		mx := MXLookup{State: LookupFound, Security: DNSSECInsecure}
+		peers := map[netip.Addr]*fakePeer{}
+		for i := range 3 {
+			p := &fakePeer{greeting: fuzzGreetings[next()%len(fuzzGreetings)], ext: fuzzEHLO[next()%len(fuzzEHLO)]}
+			mailReply := fuzzMail[next()%len(fuzzMail)]
+			p.mail = func(string) string { return mailReply }
+			final := next()
+			drop := final >= 200
+			p.dropAfterDot = drop
+			p.dropOnDATA = final >= 180 && final < 200
+			finalReply := fuzzFinal[final%len(fuzzFinal)]
+			p.data = func(string) string { return finalReply }
+			replies := map[string]string{}
+			for _, r := range rcpts {
+				replies[r.Address] = fuzzRcpt[next()%len(fuzzRcpt)]
+			}
+			p.rcpt = func(addr string) string { return replies[addr] }
+			p.garbageAfterData = next()%2 == 1
+			p.onContent = func(got []string, reply string) {
+				mu.Lock()
+				defer mu.Unlock()
+				for _, r := range got {
+					if drop || (!strings.HasPrefix(reply, "4") && !strings.HasPrefix(reply, "5")) {
+						mayHaveKept[r]++
+					}
+					if !drop && strings.HasPrefix(reply, "2") {
+						accepted[r]++
+					}
+				}
+			}
+			addr := netip.AddrFrom4([4]byte{192, 0, 2, byte(i + 1)})
+			host := fmt.Sprintf("mx%d.example.com", i)
+			mx.Records = append(mx.Records, MX{Host: host, Preference: uint16(i)})
+			fr.setIP(host, found(addr.String()), nil)
+			peers[addr] = p
+		}
+		fr.setMX("example.com", mx, nil)
+
+		var servers sync.WaitGroup
+		d, err := New(&Options{
+			Resolver:               fr.resolver(),
+			DisableLoopElimination: true,
+			Identity:               "sender.test",
+			Dial: func(_ context.Context, req *DialRequest) (net.Conn, error) {
+				client, server := net.Pipe()
+				servers.Add(1)
+				go func() {
+					defer servers.Done()
+					defer server.Close()
+					peers[req.Address.Addr()].serve(newPumpConn(server))
+				}()
+				return client, nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		res, err := d.Deliver(ctx, &Request{
+			EnvelopeFrom: "sender@sender.test",
+			Message: MessageSource{Open: func(context.Context, *OpenMessageOptions) (io.ReadCloser, error) {
+				return io.NopCloser(strings.NewReader(testBody)), nil
+			}},
+			Destinations: []Destination{{Domain: "example.com", Recipients: rcpts}},
+		}, nil)
+		if err != nil {
+			t.Fatalf("Deliver = %v; server behaviour is an outcome, never a call error", err)
+		}
+		servers.Wait()
+
+		dr := res.Destinations[0]
+		if len(dr.Recipients) != len(rcpts) {
+			t.Fatalf("%d outcomes for %d recipients", len(dr.Recipients), len(rcpts))
+		}
+		for i, out := range dr.Recipients {
+			addr := rcpts[i].Address
+			if out.Address != addr {
+				t.Fatalf("outcome %d is for %q, want %q", i, out.Address, addr)
+			}
+			if mayHaveKept[addr] > 1 {
+				t.Fatalf("%d servers may have kept the message for %s: %+v", mayHaveKept[addr], addr, dr)
+			}
+			switch out.Disposition {
+			case DispositionDelivered:
+				if accepted[addr] != 1 {
+					t.Fatalf("%s delivered without a 2yz final reply: %+v", addr, dr)
+				}
+			case DispositionIndeterminate:
+			case DispositionTemporary, DispositionPermanent:
+				if mayHaveKept[addr] != 0 {
+					t.Fatalf("%s is %s although a server may have kept the message: %+v", addr, out.Disposition, dr)
+				}
+			default:
+				t.Fatalf("%s has disposition %q", addr, out.Disposition)
 			}
 		}
 	})

@@ -120,12 +120,56 @@ func TestHostileGarbageAfterDataReply(t *testing.T) {
 	}
 }
 
+// TestHostileOddFinalReply: a final reply that is not 2yz, 4yz or 5yz refuses
+// nothing, so the message must not be offered to another MX.
+func TestHostileOddFinalReply(t *testing.T) {
+	for _, tc := range []struct {
+		final string
+		want  Disposition
+	}{
+		{"354 go ahead", DispositionIndeterminate},
+		{"300 what", DispositionIndeterminate},
+		{"252 maybe", DispositionDelivered},
+		{"200 fine", DispositionDelivered},
+	} {
+		t.Run(tc.final, func(t *testing.T) {
+			e := newEngine(t, nil)
+			p1, p2 := newFakePeer(t), newFakePeer(t)
+			p1.data = func(string) string { return tc.final }
+			e.net.add("192.0.2.1", p1)
+			e.net.add("192.0.2.2", p2)
+			e.mx("example.com", 10, "mx1.example.com", "192.0.2.1", 20, "mx2.example.com", "192.0.2.2")
+			res, err := e.deliver(t, context.Background(), "a@example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := res.Destinations[0].Recipients[0]
+			if out.Disposition != tc.want || out.Attempt != 0 || out.Reply == nil {
+				t.Errorf("outcome = %+v, want %s from the first MX with its reply", out, tc.want)
+			}
+			if p2.sessionCount() != 0 {
+				t.Error("a possibly accepted message was offered to another MX")
+			}
+		})
+	}
+}
+
+// TestHostileGreetings: a refused or broken greeting costs only that
+// candidate. A refusal is a server reply, so the attempt has no Cause; bytes
+// that are not SMTP are a failure and have one.
 func TestHostileGreetings(t *testing.T) {
-	for _, greeting := range []string{"554 5.3.2 no service", "421 4.3.2 going away", "not smtp at all"} {
-		t.Run(greeting, func(t *testing.T) {
+	for _, tc := range []struct {
+		greeting string
+		cause    bool
+	}{
+		{"554 5.3.2 no service", false},
+		{"421 4.3.2 going away", false},
+		{"not smtp at all", true},
+	} {
+		t.Run(tc.greeting, func(t *testing.T) {
 			e := newEngine(t, nil)
 			bad, good := newFakePeer(t), newFakePeer(t)
-			bad.greeting = greeting
+			bad.greeting = tc.greeting
 			e.net.add("192.0.2.1", bad)
 			e.net.add("192.0.2.2", good)
 			e.mx("example.com", 10, "mx1.example.com", "192.0.2.1", 20, "mx2.example.com", "192.0.2.2")
@@ -136,9 +180,53 @@ func TestHostileGreetings(t *testing.T) {
 				t.Fatal(err)
 			}
 			dr := res.Destinations[0]
-			if dispositions(dr) != "delivered" || dr.Attempts[0].Cause == nil {
-				t.Errorf("result = %+v; a broken greeting fails only that candidate", dr)
+			if dispositions(dr) != "delivered" || len(dr.Attempts) != 2 {
+				t.Fatalf("result = %+v; a broken greeting fails only that candidate", dr)
+			}
+			if at := dr.Attempts[0]; at.Stage != StageGreeting || (at.Cause != nil) != tc.cause {
+				t.Errorf("attempt = %+v, want stage greeting and a Cause only for a non-reply (%v)", at, tc.cause)
 			}
 		})
 	}
+}
+
+// TestHostileCNAME: a CNAME loop reaches this package as a failed lookup, and
+// a CNAME to a domain with null MX as that domain's answer under another
+// canonical name.
+func TestHostileCNAME(t *testing.T) {
+	loop := errors.New("CNAME loop")
+	t.Run("loop at the domain defers the destination", func(t *testing.T) {
+		f := newFakeResolver(DNSSECInsecure)
+		f.setMX("example.com", MXLookup{}, loop)
+		_, failure, err := newTestPlanner(t, f, nil).plan(context.Background(), "example.com")
+		if err != nil || failure == nil || failure.disposition != DispositionTemporary || !errors.Is(failure, loop) {
+			t.Fatalf("failure = %+v, err = %v; want temporary", failure, err)
+		}
+	})
+	t.Run("loop at one MX skips only that MX", func(t *testing.T) {
+		f := newFakeResolver(DNSSECInsecure)
+		f.setMX("example.com", mxs(10, "loop.example.com", 20, "ok.example.com"), nil)
+		f.setIP("loop.example.com", IPLookup{}, loop)
+		f.setIP("ok.example.com", found("192.0.2.2"), nil)
+		plan, failure, err := newTestPlanner(t, f, nil).plan(context.Background(), "example.com")
+		if err != nil || failure != nil {
+			t.Fatal(failure, err)
+		}
+		if got := strings.Join(describe(plan), ","); got != "10:loop.example.com:skip,20:ok.example.com:192.0.2.2" {
+			t.Errorf("plan = %s", got)
+		}
+	})
+	t.Run("alias of a null MX domain accepts no mail", func(t *testing.T) {
+		f := newFakeResolver(DNSSECInsecure)
+		null := mxs(0, ".")
+		null.CanonicalName = "nomail.example.net"
+		f.setMX("example.com", null, nil)
+		_, failure, err := newTestPlanner(t, f, nil).plan(context.Background(), "example.com")
+		if err != nil || failure == nil || failure.disposition != DispositionPermanent || !errors.Is(failure, errNullMX) {
+			t.Fatalf("failure = %+v, err = %v; want permanent null MX", failure, err)
+		}
+		if q := f.queried(); len(q) != 1 {
+			t.Errorf("queries = %v; a null MX must not fall through to addresses", q)
+		}
+	})
 }

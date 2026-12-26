@@ -38,6 +38,10 @@ type fakePeer struct {
 	// not SMTP.
 	stallAfterDot    bool
 	garbageAfterData bool
+	// onContent observes every message whose terminator arrived, with the
+	// recipients this peer had accepted and the final reply it will send, or
+	// "" when it drops the connection instead.
+	onContent func(rcpts []string, reply string)
 
 	// started runs the accept loop on first use, so configuration written by
 	// a test before delivering happens-before every read of it.
@@ -202,6 +206,9 @@ func (p *fakePeer) serve(conn net.Conn) {
 				body.WriteString(strings.TrimPrefix(l, "."))
 			}
 			if p.dropAfterDot {
+				if p.onContent != nil {
+					p.onContent(append([]string(nil), rcpts...), "")
+				}
 				return
 			}
 			if p.stallAfterDot {
@@ -211,6 +218,9 @@ func (p *fakePeer) serve(conn net.Conn) {
 			reply := "250 2.0.0 queued as Q1"
 			if p.data != nil {
 				reply = p.data(body.String())
+			}
+			if p.onContent != nil {
+				p.onContent(append([]string(nil), rcpts...), reply)
 			}
 			if strings.HasPrefix(reply, "2") {
 				p.mu.Lock()
