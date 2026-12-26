@@ -18,7 +18,10 @@ import (
 // ServeOptions configures one RFC 5321 SMTP or RFC 2033 LMTP call to
 // Server.Serve. Nil means defaults.
 // Callers constructing a ServeOptions literal must use keyed fields.
-type ServeOptions struct{ _ struct{} }
+type ServeOptions struct {
+	_ struct{}
+	_ notComparable
+}
 
 // Serve accepts connections from the listener supplied to NewServer and
 // serves RFC 5321 SMTP or RFC 2033 LMTP until ctx is cancelled, the listener
@@ -106,6 +109,25 @@ func (s *connectionTLSState) get() *tls.ConnectionState {
 	return &copy
 }
 
+// connectionHello holds the greeting name that ConnInfo exposes. Backend code
+// may read it from any goroutine, so it does not share protocolState's copy.
+type connectionHello struct {
+	mu   sync.Mutex
+	name string
+}
+
+func (h *connectionHello) set(name string) {
+	h.mu.Lock()
+	h.name = name
+	h.mu.Unlock()
+}
+
+func (h *connectionHello) get() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.name
+}
+
 func (s *Server) serveConnection(ctx context.Context, cancel context.CancelFunc, raw net.Conn) {
 	defer cancel()
 	defer s.connections.unregister(raw)
@@ -125,11 +147,13 @@ func (s *Server) serveConnection(ctx context.Context, cancel context.CancelFunc,
 		tlsState.set(conn.ConnectionState())
 	}
 
+	hello := &connectionHello{}
 	connInfo := &ConnInfo{
 		Mode:       publicMode(s.mode),
 		LocalAddr:  raw.LocalAddr(),
 		RemoteAddr: raw.RemoteAddr(),
 		TLSState:   tlsState.get,
+		HelloName:  hello.get,
 	}
 	commandCtx, stop := context.WithTimeout(ctx, s.timeouts.command)
 	backendSession, err := s.backend.NewSession(commandCtx, connInfo, nil)
@@ -158,7 +182,7 @@ func (s *Server) serveConnection(ctx context.Context, cancel context.CancelFunc,
 		return
 	}
 
-	connection := newCommandSession(s, ctx, raw, transport, tlsState, connInfo, backendSession)
+	connection := newCommandSession(s, ctx, raw, transport, tlsState, hello, connInfo, backendSession)
 	defer connection.close()
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -199,7 +223,7 @@ func publicMode(mode listenerMode) Mode {
 	return ModeSMTP
 }
 
-func newCommandSession(server *Server, ctx context.Context, raw, transport net.Conn, tlsState *connectionTLSState, info *ConnInfo, backend *Session) *commandSession {
+func newCommandSession(server *Server, ctx context.Context, raw, transport net.Conn, tlsState *connectionTLSState, hello *connectionHello, info *ConnInfo, backend *Session) *commandSession {
 	reader := smtpwire.NewLineReader(transport)
 	writer := bufio.NewWriter(transport)
 	effectiveMaxTransactions := server.maxTransactions
@@ -220,6 +244,7 @@ func newCommandSession(server *Server, ctx context.Context, raw, transport net.C
 		raw:             raw,
 		transport:       transport,
 		tlsState:        tlsState,
+		hello:           hello,
 		info:            info,
 		backend:         effectiveBackend,
 		lifecycle:       newSessionLifecycle(effectiveBackend),

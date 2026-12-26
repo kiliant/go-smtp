@@ -32,6 +32,7 @@ type Backend struct {
 	NewSession func(ctx context.Context, conn *ConnInfo, opts *NewSessionOptions) (*Session, error)
 
 	_ struct{}
+	_ notComparable
 }
 
 // ConnInfo describes one accepted RFC 5321 SMTP or RFC 2033 LMTP connection
@@ -52,8 +53,15 @@ type ConnInfo struct {
 	// as a function on values supplied by the framework; its result is nil
 	// before TLS is active.
 	TLSState func() *tls.ConnectionState
+	// HelloName returns the name the client gave in its latest HELO, EHLO or
+	// LHLO command, a domain or an address literal. It is empty before the
+	// first one, and again after STARTTLS until the client repeats it. It is
+	// always non-nil as a function on values supplied by the framework. The
+	// name is the client's claim: nothing has verified it.
+	HelloName func() string
 
 	_ struct{}
+	_ notComparable
 }
 
 // NewSessionOptions controls one Backend.NewSession call for RFC 5321 SMTP or
@@ -62,4 +70,5 @@ type ConnInfo struct {
 // Callers constructing a NewSessionOptions literal must use keyed fields.
 type NewSessionOptions struct {
 	_ struct{}
+	_ notComparable
 }

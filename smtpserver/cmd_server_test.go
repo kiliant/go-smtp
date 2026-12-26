@@ -311,18 +311,18 @@ type recordingBackend struct {
 func (r *recordingBackend) backend() *Backend {
 	return &Backend{NewSession: func(context.Context, *ConnInfo, *NewSessionOptions) (*Session, error) {
 		session := &Session{
-			Mail: func(_ context.Context, reverse string, _ *smtp.MailOptions, _ *MailOptions) error {
+			Mail: func(_ context.Context, reverse string, _ *smtp.MailOptions, _ *MailOptions) (*MailResult, error) {
 				r.mu.Lock()
 				defer r.mu.Unlock()
 				r.reverse = reverse
 				r.recipients = nil
-				return nil
+				return nil, nil
 			},
-			Rcpt: func(_ context.Context, recipient string, _ *smtp.RcptOptions, _ *RcptOptions) error {
+			Rcpt: func(_ context.Context, recipient string, _ *smtp.RcptOptions, _ *RcptOptions) (*RcptResult, error) {
 				r.mu.Lock()
 				defer r.mu.Unlock()
 				r.recipients = append(r.recipients, recipient)
-				return nil
+				return nil, nil
 			},
 			Data: func(_ context.Context, reader io.Reader, _ *DataOptions) (smtp.DataResult, error) {
 				data, err := io.ReadAll(reader)

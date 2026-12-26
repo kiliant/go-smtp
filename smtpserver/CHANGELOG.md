@@ -9,6 +9,73 @@ This module is versioned independently from the stable root client module.
 
 ## [Unreleased]
 
+These are the last planned breaking changes before v1.0.0. The module is still
+v0.x; the changes make room for everything that has to be additive afterwards.
+
+### Changed
+
+- **Exported API, breaking:** `Session.Mail`, `Rcpt`, `Verify`, `Expand`, `Help`
+  and `ETRN` return a result struct and an error. A nil result sends the default
+  reply, so most backends only change what they return:
+
+  ```go
+  // before
+  Mail: func(ctx context.Context, from string, params *smtp.MailOptions, opts *smtpserver.MailOptions) error {
+  	return nil
+  }
+  // after
+  Mail: func(ctx context.Context, from string, params *smtp.MailOptions, opts *smtpserver.MailOptions) (*smtpserver.MailResult, error) {
+  	return nil, nil
+  }
+  ```
+
+  A result can carry the success reply. Before, `Verify` could only return text,
+  sent with code 250. Now it chooses the code:
+
+  ```go
+  // before
+  return "<user@example.com>", nil
+  // after
+  return &smtpserver.VerifyResult{Reply: &smtpserver.SuccessReply{
+  	Code: 250, Enhanced: smtp.EnhancedCode{Class: 2, Subject: 1, Detail: 5},
+  	Lines: []string{"<user@example.com>"},
+  }}, nil
+  ```
+
+- **Exported API, breaking:** `RcptOptions.SuccessLines` is removed. Return the
+  whole reply, including its first line:
+
+  ```go
+  // before
+  opts.SuccessLines = []string{"CONNEG (color=Binary)"}
+  return nil
+  // after
+  return &smtpserver.RcptResult{Reply: &smtpserver.SuccessReply{
+  	Code: 250, Lines: []string{"Recipient OK", "CONNEG (color=Binary)"},
+  }}, nil
+  ```
+
+- **Exported API, breaking:** `ResetReason` is a string type. The constants keep
+  their names. Code that ordered or counted the values, or printed them with
+  `%d`, must change.
+- **Exported API, breaking:** exported structs can no longer be compared with
+  `==` or used as map keys.
+- `VRFY` with nothing to report is answered 252, not 250 (RFC 5321 §3.5.3). An
+  `EXPN` without a result is 252 instead of 250 "No members", and `HELP` without
+  a result points to RFC 5321.
+- `backendtest.Run` checks every success reply, calls `Verify`, `Expand`, `Help`
+  and `ETRN` once when they are set, and passes `Reset` a reason the backend
+  does not know.
+
+### Added
+
+- **Exported API:** added `SuccessReply`, `MailResult`, `RcptResult`,
+  `VerifyResult`, `ExpandResult`, `HelpResult` and `ETRNResult`. Backends can now
+  send 251 for `RCPT`, 251 and 252 for `VRFY`, and 251 to 253 for `ETRN`. A reply
+  that cannot be sent is reported to `ErrorLog` and replaced by the default.
+- **Exported API:** added `ConnInfo.HelloName`, the name the client gave in its
+  latest `HELO`, `EHLO` or `LHLO`.
+
 ## [0.1.0] - 2026-08-21
 
 The first server-module release. The backend contract is deliberately v0.x so

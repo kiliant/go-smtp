@@ -1,7 +1,9 @@
 # Server framework — design
 
-**Status: APPROVED, revision 4.** Approved by the human 2026-08-04 after three
-review rounds.
+**Status: APPROVED, revision 5.** Revision 4 was approved by the human on
+2026-08-04 after three review rounds. Revision 5 changes the callback results
+and was approved on 2026-12-26 together with
+[T32](tasks/T32-server-contract-freeze.md).
 
 `smtpserver` **implementation** remains gated on the v1.0 tag — that was always a
 separate condition from design approval, and it is unchanged (`ROADMAP.md` M6).
@@ -29,6 +31,32 @@ T16 and T17 may proceed per the dependency graph.
 Every section is approved. The architecture was settled at revision 2 and did not
 change after it; revisions 3 and 4 completed contracts at the three boundaries
 where SMTP stops being simple — BDAT, AUTH, and transaction teardown.
+
+### Revision 5 (2026-12-26) — what changed and why
+
+The last breaking changes before `smtpserver` v1. Everything else that growth
+needs can be added later.
+
+1. **Callbacks that decide a reply return a result struct.** `Mail`, `Rcpt`,
+   `Verify`, `Expand`, `Help` and `ETRN` returned an `error` or bare text.
+   Nothing can be added to those, and some standard replies could not be sent at
+   all: 251 for `RCPT`, 251 and 252 for `VRFY`, 251 to 253 for `ETRN`. An empty
+   `VRFY` answer went out as 250, which RFC 5321 §3.5.3 forbids for an address
+   that was not verified. A nil result sends the default reply, which is 252 for
+   `VRFY` and `EXPN`.
+2. **An unusable success reply is replaced by the default**, and reported to
+   `ErrorLog`. The backend's nil error already accepted the command. Answering
+   451 instead would leave the peer believing in a refusal: it would send the
+   message again to a recipient who gets it anyway, and in LMTP the backend
+   would return one result more than the peer expects.
+3. **`RcptOptions.SuccessLines` is gone.** It was an options struct used as an
+   output; `RcptResult.Reply` replaces it.
+4. **`ResetReason` is string-backed**, so a backend can log a reason that is
+   newer than itself.
+5. **`ConnInfo.HelloName`** gives the name from the latest `HELO`, `EHLO` or
+   `LHLO`. It is a function, like `TLSState`, because the value changes.
+6. **No exported struct is comparable.** One that is could never gain a slice,
+   map or function field.
 
 ### Revision 4 (2026-08-04) — what changed and why
 
@@ -529,11 +557,11 @@ type Session struct {
 	// Mail is REQUIRED. reversePath is the parsed reverse-path with angle
 	// brackets removed and any source route already discarded; the empty
 	// string is the null reverse-path <>.
-	Mail func(ctx context.Context, reversePath string, params *smtp.MailOptions, opts *MailOptions) error
+	Mail func(ctx context.Context, reversePath string, params *smtp.MailOptions, opts *MailOptions) (*MailResult, error)
 
 	// Rcpt is REQUIRED. Returning an *smtp.Error rejects this recipient
 	// only; the transaction continues and earlier recipients stay accepted.
-	Rcpt func(ctx context.Context, forwardPath string, params *smtp.RcptOptions, opts *RcptOptions) error
+	Rcpt func(ctx context.Context, forwardPath string, params *smtp.RcptOptions, opts *RcptOptions) (*RcptResult, error)
 
 	// Data is REQUIRED. r yields the complete message content with
 	// transparency already removed and with the framing difference between
@@ -606,14 +634,27 @@ type Session struct {
 
 	// --- optional operations, one field each ---
 
-	Verify func(ctx context.Context, address string, opts *VerifyOptions) (string, error)
-	Expand func(ctx context.Context, list string, opts *ExpandOptions) ([]string, error)
-	Help   func(ctx context.Context, topic string, opts *HelpOptions) (string, error)
-	ETRN   func(ctx context.Context, domain string, opts *ETRNOptions) error
+	Verify func(ctx context.Context, address string, opts *VerifyOptions) (*VerifyResult, error)
+	Expand func(ctx context.Context, list string, opts *ExpandOptions) (*ExpandResult, error)
+	Help   func(ctx context.Context, topic string, opts *HelpOptions) (*HelpResult, error)
+	ETRN   func(ctx context.Context, domain string, opts *ETRNOptions) (*ETRNResult, error)
+
+	_ struct{}
+}
+
+// Every result above carries one of these. A nil result, or a nil Reply,
+// sends the framework's default. A refusal is an *smtp.Error, never a Reply.
+type SuccessReply struct {
+	Code     int               // 2yz
+	Enhanced smtp.EnhancedCode // class 2; zero sends none
+	Lines    []string          // at least one, without CR, LF or NUL
 
 	_ struct{}
 }
 ```
+
+`Reset`, `Close` and `CommitAuth` return nothing. They report events and decide
+no reply.
 
 One required field on `Backend`, five on `Session`. Everything else is
 nil-means-unadvertised.
@@ -970,15 +1011,15 @@ quota — and the framework cannot drop what it does not own.
 **`Reset` is required, and it runs on every path that ends a transaction:**
 
 ```go
-type ResetReason uint8
+type ResetReason string
 
 const (
-	ResetExplicit  ResetReason = iota // RSET
-	ResetNewMail                      // MAIL replacing an open transaction
-	ResetCompleted                    // DATA or BDAT LAST completed, result delivered
-	ResetFailed                       // DATA or BDAT failed, including the poisoned state
-	ResetStartTLS                     // RFC 3207 §4.2 state discard
-	ResetSessionEnd                   // QUIT, disconnect, timeout, shutdown, panic
+	ResetExplicit   ResetReason = "explicit"    // RSET
+	ResetNewMail    ResetReason = "new-mail"    // MAIL replacing an open transaction
+	ResetCompleted  ResetReason = "completed"   // DATA or BDAT LAST completed, result delivered
+	ResetFailed     ResetReason = "failed"      // DATA or BDAT failed, including the poisoned state
+	ResetStartTLS   ResetReason = "starttls"    // RFC 3207 §4.2 state discard
+	ResetSessionEnd ResetReason = "session-end" // QUIT, disconnect, timeout, shutdown, panic
 )
 ```
 

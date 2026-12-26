@@ -9,6 +9,12 @@ import (
 	"github.com/kiliant/go-smtp"
 )
 
+// notComparable, as a blank field, makes a struct type that == does not accept.
+// A comparable exported struct could never gain a slice, map or function field:
+// a caller may already compare it or use it as a map key, so that addition
+// would break them.
+type notComparable [0]func()
+
 // Session contains the handlers for one RFC 5321 SMTP or RFC 2033 LMTP
 // connection. The framework never calls two fields concurrently for the same
 // Session, so per-session state needs no locking. Shared Backend state must be
@@ -27,11 +33,13 @@ import (
 type Session struct {
 	// Mail receives the parsed RFC 5321 reverse-path. reversePath is empty for
 	// the null reverse-path. params is wire vocabulary; opts is framework
-	// call policy, and the two grow independently.
-	Mail func(ctx context.Context, reversePath string, params *smtp.MailOptions, opts *MailOptions) error
+	// call policy, and the two grow independently. A nil result and a nil
+	// error accept the sender with the default reply.
+	Mail func(ctx context.Context, reversePath string, params *smtp.MailOptions, opts *MailOptions) (*MailResult, error)
 	// Rcpt receives the parsed RFC 5321 forward-path. A returned *smtp.Error
-	// rejects only this recipient; the transaction remains open.
-	Rcpt func(ctx context.Context, forwardPath string, params *smtp.RcptOptions, opts *RcptOptions) error
+	// rejects only this recipient; the transaction remains open. A nil result
+	// and a nil error accept the recipient with the default reply.
+	Rcpt func(ctx context.Context, forwardPath string, params *smtp.RcptOptions, opts *RcptOptions) (*RcptResult, error)
 	// Data receives transparent message content through an io.Reader. DATA
 	// streams live from the peer; BDAT is read from the completed bounded
 	// spool. The result cardinality is one for SMTP and one per accepted RCPT,
@@ -62,14 +70,17 @@ type Session struct {
 	// trips succeed and before the framework emits 235. It cannot fail.
 	CommitAuth func(ctx context.Context, result *AuthResult, opts *CommitAuthOptions)
 
-	// Verify implements RFC 5321 VRFY when non-nil.
-	Verify func(ctx context.Context, address string, opts *VerifyOptions) (string, error)
-	// Expand implements RFC 5321 EXPN when non-nil.
-	Expand func(ctx context.Context, list string, opts *ExpandOptions) ([]string, error)
+	// Verify implements RFC 5321 VRFY when non-nil. A nil result and a nil
+	// error answer 252: not verified, but a message would be accepted.
+	Verify func(ctx context.Context, address string, opts *VerifyOptions) (*VerifyResult, error)
+	// Expand implements RFC 5321 EXPN when non-nil. A nil result and a nil
+	// error answer 252: the list was not expanded.
+	Expand func(ctx context.Context, list string, opts *ExpandOptions) (*ExpandResult, error)
 	// Help implements RFC 5321 HELP when non-nil.
-	Help func(ctx context.Context, topic string, opts *HelpOptions) (string, error)
-	// ETRN implements RFC 1985 ETRN when non-nil.
-	ETRN func(ctx context.Context, domain string, opts *ETRNOptions) error
+	Help func(ctx context.Context, topic string, opts *HelpOptions) (*HelpResult, error)
+	// ETRN implements RFC 1985 ETRN when non-nil. A nil result and a nil error
+	// confirm that queuing for the domain was started.
+	ETRN func(ctx context.Context, domain string, opts *ETRNOptions) (*ETRNResult, error)
 	// ATRN implements RFC 2645 On-Demand Mail Relay when non-nil. The
 	// framework validates and authorizes the request through this callback,
 	// emits and flushes the successful 250 reply, then invokes the returned
@@ -91,6 +102,7 @@ type Session struct {
 	Limits *smtp.Limits
 
 	_ struct{}
+	_ notComparable
 }
 
 // ParameterExtension declares one open-ended RFC 5321 §2.2 EHLO capability
@@ -107,6 +119,7 @@ type ParameterExtension struct {
 	Params string
 
 	_ struct{}
+	_ notComparable
 }
 
 // ATRNResult is an authoritative successful RFC 2645 ATRN decision. Takeover
@@ -122,29 +135,31 @@ type ATRNResult struct {
 	Takeover func(ctx context.Context, conn net.Conn, opts *ATRNTakeoverOptions) error
 
 	_ struct{}
+	_ notComparable
 }
 
 // ResetReason identifies why an RFC 5321 SMTP or RFC 2033 LMTP transaction
-// ended.
-type ResetReason uint8
+// ended. It is string-backed so that a backend can log a reason added after it
+// was written. Every reason, known or not, asks for the same cleanup.
+type ResetReason string
 
 const (
 	// ResetExplicit follows RFC 5321 RSET.
-	ResetExplicit ResetReason = iota
+	ResetExplicit ResetReason = "explicit"
 	// ResetNewMail precedes RFC 5321 MAIL replacing an open transaction.
-	ResetNewMail
+	ResetNewMail ResetReason = "new-mail"
 	// ResetCompleted follows an authoritative RFC 5321 DATA or RFC 3030 BDAT
 	// outcome after the framework attempted to emit it; write success is not
 	// required.
-	ResetCompleted
+	ResetCompleted ResetReason = "completed"
 	// ResetFailed follows a failed or poisoned RFC 5321 DATA or RFC 3030 BDAT
 	// transaction.
-	ResetFailed
+	ResetFailed ResetReason = "failed"
 	// ResetStartTLS discards pre-TLS knowledge under RFC 3207 section 4.2.
-	ResetStartTLS
+	ResetStartTLS ResetReason = "starttls"
 	// ResetSessionEnd covers RFC 5321 QUIT, disconnect, timeout, shutdown and
 	// panic when a transaction is still open.
-	ResetSessionEnd
+	ResetSessionEnd ResetReason = "session-end"
 )
 
 // Credentials carries the distinct identities and secret material extracted
@@ -173,6 +188,7 @@ type Credentials struct {
 	TLS *tls.ConnectionState
 
 	_ struct{}
+	_ notComparable
 }
 
 // Challenge carries exact RFC 4422 SASL mechanism challenge and response
@@ -190,6 +206,7 @@ type Challenge struct {
 	Response []byte
 
 	_ struct{}
+	_ notComparable
 }
 
 // AuthResult is an authoritative RFC 4954 SASL verification outcome. Failure
@@ -204,6 +221,7 @@ type AuthResult struct {
 	Failure *AuthFailure
 
 	_ struct{}
+	_ notComparable
 }
 
 // AuthFailure is a refused RFC 4954 credential, not an error type. Err defaults
@@ -217,6 +235,7 @@ type AuthFailure struct {
 	OAuth *OAuthError
 
 	_ struct{}
+	_ notComparable
 }
 
 // OAuthError is the RFC 7628 JSON error document emitted during an OAuth SASL
@@ -232,6 +251,7 @@ type OAuthError struct {
 	OpenIDConfiguration string
 
 	_ struct{}
+	_ notComparable
 }
 
 // SCRAMKeys is stored RFC 5802 or RFC 7677 SCRAM verifier material. Result
@@ -252,84 +272,119 @@ type SCRAMKeys struct {
 	Result AuthResult
 
 	_ struct{}
+	_ notComparable
 }
 
 // MailOptions controls one RFC 5321 Session.Mail call. Nil means defaults.
 // Callers constructing a MailOptions literal must use keyed fields.
-type MailOptions struct{ _ struct{} }
+type MailOptions struct {
+	_ struct{}
+	_ notComparable
+}
 
-// RcptOptions controls one RFC 5321 Session.Rcpt call. Nil means defaults, and
-// a backend handler must accept nil. The production framework supplies a
-// non-nil value so a backend may append success continuation lines for an
-// extension such as RFC 4141 CONNEG; each line is emitted under the normal 250
-// reply after the framework's recipient-accepted first line.
+// RcptOptions controls one RFC 5321 Session.Rcpt call. Nil means defaults.
 // Callers constructing a RcptOptions literal must use keyed fields.
 type RcptOptions struct {
-	// SuccessLines contains extension-specific successful RCPT reply lines.
-	// Lines must not contain CR, LF, or NUL. The slice is
-	// open-ended so a future reply-bearing RCPT extension can use this seam.
-	SuccessLines []string
-
 	_ struct{}
+	_ notComparable
 }
 
 // DataOptions controls one RFC 5321 DATA, RFC 3030 BDAT, or RFC 2033 LMTP
 // Session.Data call. Nil means defaults.
 // Callers constructing a DataOptions literal must use keyed fields.
-type DataOptions struct{ _ struct{} }
+type DataOptions struct {
+	_ struct{}
+	_ notComparable
+}
 
 // ResetOptions controls one RFC 5321 or RFC 2033 Session.Reset call. Nil means
 // defaults.
 // Callers constructing a ResetOptions literal must use keyed fields.
-type ResetOptions struct{ _ struct{} }
+type ResetOptions struct {
+	_ struct{}
+	_ notComparable
+}
 
 // CloseOptions controls one RFC 5321 or RFC 2033 Session.Close call. Nil means
 // defaults.
 // Callers constructing a CloseOptions literal must use keyed fields.
-type CloseOptions struct{ _ struct{} }
+type CloseOptions struct {
+	_ struct{}
+	_ notComparable
+}
 
 // AuthenticateOptions controls one RFC 4954 Session.Authenticate call. Nil
 // means defaults. Callers constructing an AuthenticateOptions literal must use
 // keyed fields.
-type AuthenticateOptions struct{ _ struct{} }
+type AuthenticateOptions struct {
+	_ struct{}
+	_ notComparable
+}
 
 // ChallengeOptions controls one RFC 4954 Session.ChallengeResponse call. Nil
 // means defaults. Callers constructing a ChallengeOptions literal must use
 // keyed fields.
-type ChallengeOptions struct{ _ struct{} }
+type ChallengeOptions struct {
+	_ struct{}
+	_ notComparable
+}
 
 // SCRAMOptions controls one RFC 5802 or RFC 7677 Session.SCRAMCredentials call.
 // Nil means defaults.
 // Callers constructing a SCRAMOptions literal must use keyed fields.
-type SCRAMOptions struct{ _ struct{} }
+type SCRAMOptions struct {
+	_ struct{}
+	_ notComparable
+}
 
 // CommitAuthOptions controls the RFC 4954 Session.CommitAuth point. Nil means
 // defaults.
 // Callers constructing a CommitAuthOptions literal must use keyed fields.
-type CommitAuthOptions struct{ _ struct{} }
+type CommitAuthOptions struct {
+	_ struct{}
+	_ notComparable
+}
 
 // VerifyOptions controls one RFC 5321 Session.Verify call. Nil means defaults.
 // Callers constructing a VerifyOptions literal must use keyed fields.
-type VerifyOptions struct{ _ struct{} }
+type VerifyOptions struct {
+	_ struct{}
+	_ notComparable
+}
 
 // ExpandOptions controls one RFC 5321 Session.Expand call. Nil means defaults.
 // Callers constructing an ExpandOptions literal must use keyed fields.
-type ExpandOptions struct{ _ struct{} }
+type ExpandOptions struct {
+	_ struct{}
+	_ notComparable
+}
 
 // HelpOptions controls one RFC 5321 Session.Help call. Nil means defaults.
 // Callers constructing a HelpOptions literal must use keyed fields.
-type HelpOptions struct{ _ struct{} }
+type HelpOptions struct {
+	_ struct{}
+	_ notComparable
+}
 
 // ETRNOptions controls one RFC 1985 Session.ETRN call. Nil means defaults.
 // Callers constructing an ETRNOptions literal must use keyed fields.
-type ETRNOptions struct{ _ struct{} }
+type ETRNOptions struct {
+	_ struct{}
+	_ notComparable
+}
 
 // ATRNOptions controls one RFC 2645 Session.ATRN authorization and queue
 // decision. Nil means defaults.
 // Callers constructing an ATRNOptions literal must use keyed fields.
-type ATRNOptions struct{ _ struct{} }
+type ATRNOptions struct {
+	_ struct{}
+	_ notComparable
+}
 
 // ATRNTakeoverOptions controls one successful RFC 2645 ATRNResult.Takeover
 // call. Nil means defaults.
 // Callers constructing an ATRNTakeoverOptions literal must use keyed fields.
-type ATRNTakeoverOptions struct{ _ struct{} }
+type ATRNTakeoverOptions struct {
+	_ struct{}
+	_ notComparable
+}

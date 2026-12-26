@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kiliant/go-smtp/internal/smtpwire"
 	"github.com/kiliant/go-smtp/smtpserver"
 )
 
@@ -31,18 +32,28 @@ type Options struct {
 	Message []byte
 
 	_ struct{}
+	_ notComparable
 }
 
 // Run checks RFC 5321 SMTP and RFC 2033 LMTP backend construction, required
 // handlers, authentication field pairing, one complete transaction, result
-// cardinality and order, every ResetReason, and idempotent Close. It reports
-// each independent defect through t instead of stopping at the first.
+// cardinality and order, every ResetReason and one unknown to the backend, and
+// idempotent Close. It checks that every success reply can be sent, including
+// those of the optional Verify, Expand, Help and ETRN handlers, which it calls
+// once each when they are set; a refusal by one of those is not a defect. It
+// reports each independent defect through t instead of stopping at the first.
 func Run(ctx context.Context, t *testing.T, backend *smtpserver.Backend, opts *Options) {
 	t.Helper()
 	for _, problem := range check(ctx, backend, normalizedOptions(opts)) {
 		t.Error(problem)
 	}
 }
+
+// notComparable, as a blank field, makes a struct type that == does not accept.
+// A comparable exported struct could never gain a slice, map or function field:
+// a caller may already compare it or use it as a map key, so that addition
+// would break them.
+type notComparable [0]func()
 
 type checkOptions struct {
 	mode        smtpserver.Mode
@@ -100,6 +111,7 @@ func check(ctx context.Context, backend *smtpserver.Backend, opts checkOptions) 
 		return problems
 	}
 	problems = append(problems, checkTransaction(ctx, session, opts)...)
+	problems = append(problems, checkOptionalReplies(ctx, session, opts)...)
 	problems = append(problems, checkCloseIdempotent(ctx, session)...)
 	problems = append(problems, checkResetReasons(ctx, backend, opts)...)
 	return problems
@@ -132,17 +144,25 @@ func inspectSession(session *smtpserver.Session) []string {
 }
 
 func checkTransaction(ctx context.Context, session *smtpserver.Session, opts checkOptions) []string {
-	if err := session.Mail(ctx, opts.reversePath, nil, nil); err != nil {
+	var problems []string
+	mail, err := session.Mail(ctx, opts.reversePath, nil, nil)
+	if err != nil {
 		return []string{fmt.Sprintf("backendtest: Mail fixture was not accepted: %v", err)}
 	}
+	if mail != nil {
+		problems = append(problems, inspectReply("Mail", mail.Reply)...)
+	}
 	for i, recipient := range opts.recipients {
-		if err := session.Rcpt(ctx, recipient, nil, nil); err != nil {
-			return []string{fmt.Sprintf("backendtest: Rcpt fixture %d was not accepted: %v", i, err)}
+		rcpt, err := session.Rcpt(ctx, recipient, nil, nil)
+		if err != nil {
+			return append(problems, fmt.Sprintf("backendtest: Rcpt fixture %d was not accepted: %v", i, err))
+		}
+		if rcpt != nil {
+			problems = append(problems, inspectReply("Rcpt", rcpt.Reply)...)
 		}
 	}
 	reader := &trackingReader{Reader: strings.NewReader(string(opts.message))}
 	result, callErr := session.Data(ctx, reader, nil)
-	var problems []string
 	if !reader.exhausted {
 		problems = append(problems, "backendtest: Session.Data did not consume the complete reader")
 	}
@@ -175,6 +195,61 @@ func checkTransaction(ctx context.Context, session *smtpserver.Session, opts che
 	return problems
 }
 
+// checkOptionalReplies calls each optional handler that answers a command with
+// text. Whether the backend knows the fixture is its own business, so an error
+// is fine; a success reply the framework cannot send is not.
+func checkOptionalReplies(ctx context.Context, session *smtpserver.Session, opts checkOptions) []string {
+	recipient := opts.recipients[0]
+	_, domain, ok := strings.Cut(recipient, "@")
+	if !ok {
+		domain = "example.test"
+	}
+	var problems []string
+	if session.Verify != nil {
+		if result, err := session.Verify(ctx, recipient, nil); err == nil && result != nil {
+			problems = append(problems, inspectReply("Verify", result.Reply)...)
+		}
+	}
+	if session.Expand != nil {
+		if result, err := session.Expand(ctx, recipient, nil); err == nil && result != nil {
+			problems = append(problems, inspectReply("Expand", result.Reply)...)
+		}
+	}
+	if session.Help != nil {
+		if result, err := session.Help(ctx, "", nil); err == nil && result != nil {
+			problems = append(problems, inspectReply("Help", result.Reply)...)
+		}
+	}
+	if session.ETRN != nil {
+		if result, err := session.ETRN(ctx, domain, nil); err == nil && result != nil {
+			problems = append(problems, inspectReply("ETRN", result.Reply)...)
+		}
+	}
+	return problems
+}
+
+// inspectReply applies the framework's own rule for a usable success reply.
+func inspectReply(handler string, reply *smtpserver.SuccessReply) []string {
+	if reply == nil {
+		return nil
+	}
+	if reply.Code/100 != 2 {
+		return []string{fmt.Sprintf("backendtest: Session.%s success reply has code %d, want 2yz", handler, reply.Code)}
+	}
+	if len(reply.Lines) == 0 {
+		return []string{fmt.Sprintf("backendtest: Session.%s success reply has no line", handler)}
+	}
+	var enhanced *smtpwire.EnhancedCode
+	if reply.Enhanced.String() != "" {
+		enhanced = &smtpwire.EnhancedCode{Class: reply.Enhanced.Class, Subject: reply.Enhanced.Subject, Detail: reply.Enhanced.Detail}
+	}
+	err := smtpwire.EncodeReply(io.Discard, smtpwire.Reply{Code: reply.Code, Lines: reply.Lines}, smtpwire.ReplyOptions{Enhanced: enhanced})
+	if err != nil {
+		return []string{fmt.Sprintf("backendtest: Session.%s success reply cannot be sent: %v", handler, err)}
+	}
+	return nil
+}
+
 func checkCloseIdempotent(ctx context.Context, session *smtpserver.Session) (problems []string) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -194,20 +269,21 @@ func checkResetReasons(ctx context.Context, backend *smtpserver.Backend, opts ch
 		smtpserver.ResetFailed,
 		smtpserver.ResetStartTLS,
 		smtpserver.ResetSessionEnd,
+		"backendtest-unknown-reason",
 	}
 	var problems []string
 	for _, reason := range reasons {
 		session, err := backend.NewSession(ctx, testConnInfo(opts.mode), nil)
 		if err != nil {
-			problems = append(problems, fmt.Sprintf("backendtest: NewSession for ResetReason(%d): %v", reason, err))
+			problems = append(problems, fmt.Sprintf("backendtest: NewSession for ResetReason(%q): %v", reason, err))
 			continue
 		}
 		if fields := inspectSession(session); len(fields) != 0 {
 			problems = append(problems, fields...)
 			continue
 		}
-		if err := session.Mail(ctx, opts.reversePath, nil, nil); err != nil {
-			problems = append(problems, fmt.Sprintf("backendtest: Mail before ResetReason(%d): %v", reason, err))
+		if _, err := session.Mail(ctx, opts.reversePath, nil, nil); err != nil {
+			problems = append(problems, fmt.Sprintf("backendtest: Mail before ResetReason(%q): %v", reason, err))
 			session.Close(ctx, nil)
 			continue
 		}
@@ -222,7 +298,7 @@ func checkResetReasons(ctx context.Context, backend *smtpserver.Backend, opts ch
 func callReset(ctx context.Context, session *smtpserver.Session, reason smtpserver.ResetReason) (problem string) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			problem = fmt.Sprintf("backendtest: ResetReason(%d) panicked: %v", reason, recovered)
+			problem = fmt.Sprintf("backendtest: ResetReason(%q) panicked: %v", reason, recovered)
 		}
 	}()
 	session.Reset(ctx, reason, nil)
@@ -235,6 +311,7 @@ func testConnInfo(mode smtpserver.Mode) *smtpserver.ConnInfo {
 		LocalAddr:  testAddr("local"),
 		RemoteAddr: testAddr("remote"),
 		TLSState:   func() *tls.ConnectionState { return nil },
+		HelloName:  func() string { return "client.example.test" },
 	}
 }
 

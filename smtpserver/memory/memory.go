@@ -13,11 +13,18 @@ import (
 	"github.com/kiliant/go-smtp/smtpserver"
 )
 
+// notComparable, as a blank field, makes a struct type that == does not accept.
+// A comparable exported struct could never gain a slice, map or function field:
+// a caller may already compare it or use it as a map key, so that addition
+// would break them.
+type notComparable [0]func()
+
 // Options configures an RFC 5321 SMTP or RFC 2033 LMTP Sink. Nil means
 // defaults.
 // Callers constructing an Options literal must use keyed fields.
 type Options struct {
 	_ struct{}
+	_ notComparable
 }
 
 // Message is one RFC 5321 SMTP or RFC 2033 LMTP message accepted by the
@@ -37,6 +44,7 @@ type Message struct {
 	Data []byte
 
 	_ struct{}
+	_ notComparable
 }
 
 // Sink stores accepted RFC 5321 SMTP or RFC 2033 LMTP messages in memory. It is
@@ -107,22 +115,22 @@ type sessionState struct {
 	closed     bool
 }
 
-func (s *sessionState) mail(_ context.Context, reverse string, _ *smtp.MailOptions, _ *smtpserver.MailOptions) error {
+func (s *sessionState) mail(_ context.Context, reverse string, _ *smtp.MailOptions, _ *smtpserver.MailOptions) (*smtpserver.MailResult, error) {
 	if s.closed {
-		return errors.New("memory: Mail called after Close")
+		return nil, errors.New("memory: Mail called after Close")
 	}
 	s.reverse = reverse
 	s.recipients = s.recipients[:0]
 	s.open = true
-	return nil
+	return nil, nil
 }
 
-func (s *sessionState) rcpt(_ context.Context, recipient string, _ *smtp.RcptOptions, _ *smtpserver.RcptOptions) error {
+func (s *sessionState) rcpt(_ context.Context, recipient string, _ *smtp.RcptOptions, _ *smtpserver.RcptOptions) (*smtpserver.RcptResult, error) {
 	if !s.open {
-		return &smtp.Error{Code: 503, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 5, Detail: 1}, Text: "MAIL required", Command: "RCPT"}
+		return nil, &smtp.Error{Code: 503, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 5, Detail: 1}, Text: "MAIL required", Command: "RCPT"}
 	}
 	s.recipients = append(s.recipients, recipient)
-	return nil
+	return nil, nil
 }
 
 func (s *sessionState) data(_ context.Context, reader io.Reader, _ *smtpserver.DataOptions) (smtp.DataResult, error) {

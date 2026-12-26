@@ -12,8 +12,8 @@ func TestBackendAndSessionCorrectedSignaturesCompile(t *testing.T) {
 	backend := Backend{
 		NewSession: func(context.Context, *ConnInfo, *NewSessionOptions) (*Session, error) {
 			return &Session{
-				Mail: func(context.Context, string, *smtp.MailOptions, *MailOptions) error { return nil },
-				Rcpt: func(context.Context, string, *smtp.RcptOptions, *RcptOptions) error { return nil },
+				Mail: func(context.Context, string, *smtp.MailOptions, *MailOptions) (*MailResult, error) { return nil, nil },
+				Rcpt: func(context.Context, string, *smtp.RcptOptions, *RcptOptions) (*RcptResult, error) { return nil, nil },
 				Data: func(context.Context, io.Reader, *DataOptions) (smtp.DataResult, error) {
 					return smtp.DataResult{{Code: 250}}, nil
 				},

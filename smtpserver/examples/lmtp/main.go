@@ -40,13 +40,13 @@ func main() {
 func newLMTPSession(context.Context, *smtpserver.ConnInfo, *smtpserver.NewSessionOptions) (*smtpserver.Session, error) {
 	var recipients []string
 	return &smtpserver.Session{
-		Mail: func(context.Context, string, *smtp.MailOptions, *smtpserver.MailOptions) error {
+		Mail: func(context.Context, string, *smtp.MailOptions, *smtpserver.MailOptions) (*smtpserver.MailResult, error) {
 			recipients = nil
-			return nil
+			return nil, nil
 		},
-		Rcpt: func(_ context.Context, recipient string, _ *smtp.RcptOptions, _ *smtpserver.RcptOptions) error {
+		Rcpt: func(_ context.Context, recipient string, _ *smtp.RcptOptions, _ *smtpserver.RcptOptions) (*smtpserver.RcptResult, error) {
 			recipients = append(recipients, recipient)
-			return nil
+			return nil, nil
 		},
 		Data: func(_ context.Context, message io.Reader, _ *smtpserver.DataOptions) (smtp.DataResult, error) {
 			if _, err := io.Copy(io.Discard, message); err != nil {

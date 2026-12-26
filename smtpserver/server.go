@@ -126,6 +126,7 @@ type ServerOptions struct {
 	ErrorLog func(ErrorEvent)
 
 	_ struct{}
+	_ notComparable
 }
 
 // Server owns one RFC 5321 SMTP or RFC 2033 LMTP listener, its active
@@ -335,7 +336,10 @@ func (s *Server) Shutdown(ctx context.Context, opts *ShutdownOptions) error {
 // ShutdownOptions controls RFC 5321 or RFC 2033 Server.Shutdown. Nil means
 // defaults.
 // Callers constructing a ShutdownOptions literal must use keyed fields.
-type ShutdownOptions struct{ _ struct{} }
+type ShutdownOptions struct {
+	_ struct{}
+	_ notComparable
+}
 
 // ErrorEvent reports one operational RFC 5321 SMTP or RFC 2033 LMTP framework
 // or backend-contract defect. It is not a protocol error model: SMTP/LMTP
@@ -351,6 +355,7 @@ type ErrorEvent struct {
 	Connection *ConnInfo
 
 	_ struct{}
+	_ notComparable
 }
 
 func internalMode(mode Mode) (listenerMode, string) {
