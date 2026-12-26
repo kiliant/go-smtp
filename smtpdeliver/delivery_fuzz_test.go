@@ -21,6 +21,7 @@ import (
 	"time"
 
 	smtp "github.com/kiliant/go-smtp"
+	"github.com/kiliant/go-smtp/smtpclient"
 )
 
 var fuzzStates = []LookupState{LookupFound, LookupNotFound, "garbage"}
@@ -469,6 +470,132 @@ func FuzzDeliverReplies(f *testing.F) {
 			default:
 				t.Fatalf("%s has disposition %q", addr, out.Disposition)
 			}
+		}
+	})
+}
+
+// requestFields places one arbitrary string in one caller-supplied field of a
+// request. A field added to the shared vocabulary belongs here too.
+var requestFields = []func(req *Request, v string){
+	func(req *Request, v string) { req.EnvelopeFrom = v },
+	func(req *Request, v string) { req.Destinations[0].Recipients[0].Address = v },
+	func(req *Request, v string) {
+		req.MailOptions.Transport = &smtp.TransportOptions{SMTPUTF8: true}
+		req.EnvelopeFrom = v
+	},
+	func(req *Request, v string) {
+		req.MailOptions.Transport = &smtp.TransportOptions{SMTPUTF8: true}
+		req.Destinations[0].Recipients[0].Address = v
+	},
+	func(req *Request, v string) { req.MailOptions.Auth = v },
+	func(req *Request, v string) {
+		req.MailOptions.Transport = &smtp.TransportOptions{Body: smtp.BodyType(v)}
+	},
+	func(req *Request, v string) {
+		req.MailOptions.Delivery = &smtp.DeliveryOptions{DSN: &smtp.DSNMailOptions{Return: smtp.DSNReturn(v)}}
+	},
+	func(req *Request, v string) {
+		req.MailOptions.Delivery = &smtp.DeliveryOptions{DSN: &smtp.DSNMailOptions{EnvelopeID: v}}
+	},
+	func(req *Request, v string) {
+		req.MailOptions.Delivery = &smtp.DeliveryOptions{DeliverBy: &smtp.DeliverByOptions{Seconds: 1, Mode: v}}
+	},
+	func(req *Request, v string) {
+		req.MailOptions.Delivery = &smtp.DeliveryOptions{FutureRelease: &smtp.FutureReleaseOptions{HoldUntil: v}}
+	},
+	func(req *Request, v string) {
+		req.MailOptions.Delivery = &smtp.DeliveryOptions{MTPriority: smtp.MTPriority(v)}
+	},
+	func(req *Request, v string) { req.MailOptions.Legacy = &smtp.LegacyOptions{Solicit: v} },
+	func(req *Request, v string) { req.MailOptions.Legacy = &smtp.LegacyOptions{Submitter: v} },
+	func(req *Request, v string) {
+		req.MailOptions.Delivery = &smtp.DeliveryOptions{DSN: &smtp.DSNMailOptions{EnvelopeID: "id@host.test"}}
+		req.MailOptions.Legacy = &smtp.LegacyOptions{TransitID: v}
+	},
+	func(req *Request, v string) { req.MailOptions.Extra = []smtp.Param{{Keyword: "X-NEW", Value: v}} },
+	func(req *Request, v string) {
+		req.Destinations[0].Recipients[0].Options.Extra = []smtp.Param{{Keyword: "X-NEW", Value: v}}
+	},
+	func(req *Request, v string) {
+		req.Destinations[0].Recipients[0].Options.Delivery = &smtp.RecipientDeliveryOptions{DSN: &smtp.DSNRcptOptions{Notify: []smtp.DSNNotify{smtp.DSNNotify(v)}}}
+	},
+	func(req *Request, v string) {
+		req.Destinations[0].Recipients[0].Options.Delivery = &smtp.RecipientDeliveryOptions{DSN: &smtp.DSNRcptOptions{OriginalType: v, Original: "a@example.com"}}
+	},
+	func(req *Request, v string) {
+		req.Destinations[0].Recipients[0].Options.Delivery = &smtp.RecipientDeliveryOptions{DSN: &smtp.DSNRcptOptions{OriginalType: "rfc822", Original: v}}
+	},
+	func(req *Request, v string) {
+		req.Destinations[0].Recipients[0].Options.Delivery = &smtp.RecipientDeliveryOptions{RRVS: &smtp.RRVSOptions{Timestamp: v}}
+	},
+	func(req *Request, v string) {
+		req.Destinations[0].Recipients[0].Options.Delivery = &smtp.RecipientDeliveryOptions{RRVS: &smtp.RRVSOptions{Timestamp: "2026-01-01T00:00:00Z", Disposition: v}}
+	},
+}
+
+// FuzzRequestRules compares request validation with smtpclient. A value that
+// validation accepts and smtpclient refuses although the server advertises
+// everything would fail at every MX host, looking like the servers' fault.
+// Validation can only be loosened after the first release, so such a gap must
+// be found before it. pad repeats the value to reach the length limits.
+func FuzzRequestRules(f *testing.F) {
+	for i, v := range []string{
+		"a@example.com", `"a \" b"@example.com`, "ü@example.com", "ü@exämple.com", "<>", "8BITMIME", "FULL", "id=1+2", "R",
+		"2027-01-01T00:00:00Z", "-9", "net.example:ADV,org.example:X", "a@[IPv6:2001:db8::1]", "YWJj:60", "value", "x=y", "NEVER",
+		"rfc822", "o r", "2026-01-01T00:00:00Z", "C",
+	} {
+		f.Add(uint8(i), v, uint16(0))
+	}
+	f.Add(uint8(12), "a", uint16(4082))
+	f.Add(uint8(12), "a", uint16(4083))
+	f.Add(uint8(18), "=", uint16(maxCommandText-32))
+	f.Fuzz(func(t *testing.T, field uint8, v string, pad uint16) {
+		if len(v) > 0 && pad > 0 {
+			v = strings.Repeat(v[:1], int(pad)%(maxCommandText+64)) + v
+			if int(field)%len(requestFields) == 12 && !strings.Contains(v, "@") {
+				v += "@example.com"
+			}
+		}
+		req := &Request{
+			EnvelopeFrom: "sender@sender.test",
+			MailOptions:  &smtp.MailOptions{},
+			Message:      MessageSource{Open: func(context.Context, *OpenMessageOptions) (io.ReadCloser, error) { return nil, errors.New("not read") }},
+			Destinations: []Destination{{Domain: "example.com", Recipients: []Recipient{{Address: "a@example.com", Options: &smtp.RcptOptions{}}}}},
+		}
+		requestFields[int(field)%len(requestFields)](req, v)
+		d, err := New(&Options{DisableLoopElimination: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.validateRequest(req); err != nil {
+			return
+		}
+
+		peer := &fakePeer{greeting: "220 peer.test", ext: []string{
+			"PIPELINING", "8BITMIME", "SMTPUTF8", "SIZE", "CHUNKING", "BINARYMIME", "DSN", "RRVS", "DELIVERBY",
+			"FUTURERELEASE 999999999 2099-01-01T00:00:00Z", "MT-PRIORITY", "NO-SOLICITING", "MTRK", "SUBMITTER", "AUTH PLAIN", "X-NEW",
+		}}
+		client, server := net.Pipe()
+		served := make(chan struct{})
+		go func() {
+			defer close(served)
+			defer server.Close()
+			peer.serve(newPumpConn(server))
+		}()
+		defer func() { <-served }()
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		c, err := smtpclient.NewClient(ctx, client, &smtpclient.ClientOptions{Identity: "sender.test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if err := c.Mail(ctx, req.EnvelopeFrom, req.MailOptions, nil); err != nil {
+			t.Fatalf("field %d: validation accepts %q, MAIL fails: %v", int(field)%len(requestFields), v, err)
+		}
+		rcpt := req.Destinations[0].Recipients[0]
+		if err := c.Rcpt(ctx, rcpt.Address, rcpt.Options, nil); err != nil {
+			t.Fatalf("field %d: validation accepts %q, RCPT fails: %v", int(field)%len(requestFields), v, err)
 		}
 	})
 }
