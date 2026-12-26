@@ -43,16 +43,16 @@ func newSession(context.Context, *smtpserver.ConnInfo, *smtpserver.NewSessionOpt
 		Rcpt: func(context.Context, string, *smtp.RcptOptions, *smtpserver.RcptOptions) (*smtpserver.RcptResult, error) {
 			return nil, nil
 		},
-		Data: func(_ context.Context, message io.Reader, _ *smtpserver.DataOptions) (smtp.DataResult, error) {
+		Data: func(_ context.Context, message io.Reader, _ *smtpserver.DataOptions) (*smtpserver.DataResult, error) {
 			if _, err := io.Copy(io.Discard, message); err != nil {
 				return nil, err
 			}
-			return smtp.DataResult{{
+			return &smtpserver.DataResult{Recipients: smtp.DataResult{{
 				Command:  "DATA",
 				Code:     250,
 				Enhanced: smtp.EnhancedCode{Class: 2, Subject: 0, Detail: 0},
 				Text:     "accepted",
-			}}, nil
+			}}}, nil
 		},
 		Reset: func(context.Context, smtpserver.ResetReason, *smtpserver.ResetOptions) {},
 		Close: func(context.Context, *smtpserver.CloseOptions) {},

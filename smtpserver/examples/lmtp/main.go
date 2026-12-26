@@ -48,7 +48,7 @@ func newLMTPSession(context.Context, *smtpserver.ConnInfo, *smtpserver.NewSessio
 			recipients = append(recipients, recipient)
 			return nil, nil
 		},
-		Data: func(_ context.Context, message io.Reader, _ *smtpserver.DataOptions) (smtp.DataResult, error) {
+		Data: func(_ context.Context, message io.Reader, _ *smtpserver.DataOptions) (*smtpserver.DataResult, error) {
 			if _, err := io.Copy(io.Discard, message); err != nil {
 				return nil, err
 			}
@@ -62,7 +62,7 @@ func newLMTPSession(context.Context, *smtpserver.ConnInfo, *smtpserver.NewSessio
 					Text:      "delivered",
 				}
 			}
-			return result, nil
+			return &smtpserver.DataResult{Recipients: result}, nil
 		},
 		Reset: func(context.Context, smtpserver.ResetReason, *smtpserver.ResetOptions) {
 			recipients = nil

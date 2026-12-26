@@ -133,7 +133,7 @@ func (s *sessionState) rcpt(_ context.Context, recipient string, _ *smtp.RcptOpt
 	return nil, nil
 }
 
-func (s *sessionState) data(_ context.Context, reader io.Reader, _ *smtpserver.DataOptions) (smtp.DataResult, error) {
+func (s *sessionState) data(_ context.Context, reader io.Reader, _ *smtpserver.DataOptions) (*smtpserver.DataResult, error) {
 	if !s.open || len(s.recipients) == 0 {
 		return nil, errors.New("memory: Data called without an accepted recipient")
 	}
@@ -169,7 +169,7 @@ func (s *sessionState) data(_ context.Context, reader io.Reader, _ *smtpserver.D
 			Text:      "OK",
 		}
 	}
-	return result, nil
+	return &smtpserver.DataResult{Recipients: result}, nil
 }
 
 func (s *sessionState) reset(_ context.Context, _ smtpserver.ResetReason, _ *smtpserver.ResetOptions) {

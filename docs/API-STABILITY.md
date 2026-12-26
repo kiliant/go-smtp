@@ -279,7 +279,7 @@ the opposite conclusion for its own backend.
   `Session`, one required field on the first and five on the second, everything
   else nil-means-unadvertised. No exported interface, so
   `TestAPISurfaceNoExportedInterfaces` needs no exemption. The *direction* is
-  approved; the contract is at revision 2 and awaiting approval.
+  approved, and so is the contract (`SERVER-DESIGN.md`).
 - **The reason the sibling's amendment does not transfer** is a property of the
   protocol, not a matter of taste. IMAP's extension pressure lands on the backend
   as *method groups*: nine already-published RFCs each want one, and flattening
@@ -304,8 +304,10 @@ the opposite conclusion for its own backend.
   existing gate, not a new mechanism. §3 of this document is the standing record
   of what happens to a rule with no gate.
 
-`SERVER-DESIGN.md` is approved (revision 4, 2026-08-04), so this is settled
-design. `smtpserver` code still waits for the v1.0 tag.
+- **A callback that decides a reply returns `(*XxxResult, error)`.** A bare
+  `error`, a string or a slice cannot grow, and a reply can: RFC 4141 already adds
+  lines to the one for `RCPT`. A callback that only reports an event returns
+  nothing. `smtpserver/api_surface_test.go` enforces both.
 
 **Redaction is behaviour, not shape.** The hook never sees SASL payloads and
 there is no opt-out. That is a deliberate security choice rather than an API

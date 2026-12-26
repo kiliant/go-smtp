@@ -386,7 +386,7 @@ func (b *commandTestBackend) backend() *Backend {
 				recipients = append(recipients, recipient)
 				return nil, nil
 			},
-			Data: func(_ context.Context, reader io.Reader, _ *DataOptions) (smtp.DataResult, error) {
+			Data: func(_ context.Context, reader io.Reader, _ *DataOptions) (*DataResult, error) {
 				data, err := io.ReadAll(reader)
 				b.mu.Lock()
 				b.dataCalls++
@@ -406,7 +406,7 @@ func (b *commandTestBackend) backend() *Backend {
 						result[i].Recipient = recipients[i]
 					}
 				}
-				return result, nil
+				return &DataResult{Recipients: result}, nil
 			},
 			Reset: func(_ context.Context, reason ResetReason, _ *ResetOptions) {
 				b.mu.Lock()

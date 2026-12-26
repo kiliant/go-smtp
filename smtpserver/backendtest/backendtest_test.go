@@ -56,26 +56,32 @@ func TestCheckFailsAgainstEachBrokenContractItChecks(t *testing.T) {
 			return backend
 		}, want: "CommitAuth"},
 		{name: "reader not consumed", make: func() *smtpserver.Backend {
-			return dataBackend(func(context.Context, io.Reader, *smtpserver.DataOptions) (smtp.DataResult, error) {
-				return smtp.DataResult{{Code: 550}}, nil
+			return dataBackend(func(context.Context, io.Reader, *smtpserver.DataOptions) (*smtpserver.DataResult, error) {
+				return &smtpserver.DataResult{Recipients: smtp.DataResult{{Code: 550}}}, nil
 			})
 		}, want: "complete reader"},
 		{name: "result and error", make: func() *smtpserver.Backend {
-			return dataBackend(func(_ context.Context, reader io.Reader, _ *smtpserver.DataOptions) (smtp.DataResult, error) {
+			return dataBackend(func(_ context.Context, reader io.Reader, _ *smtpserver.DataOptions) (*smtpserver.DataResult, error) {
 				_, _ = io.Copy(io.Discard, reader)
-				return smtp.DataResult{{Code: 250}}, errors.New("ambiguous")
+				return &smtpserver.DataResult{Recipients: smtp.DataResult{{Code: 250}}}, errors.New("ambiguous")
 			})
 		}, want: "both a result and an error"},
 		{name: "wrong cardinality", make: func() *smtpserver.Backend {
-			return dataBackend(func(_ context.Context, reader io.Reader, _ *smtpserver.DataOptions) (smtp.DataResult, error) {
+			return dataBackend(func(_ context.Context, reader io.Reader, _ *smtpserver.DataOptions) (*smtpserver.DataResult, error) {
 				_, _ = io.Copy(io.Discard, reader)
 				return nil, nil
 			})
 		}, want: "returned 0 results"},
-		{name: "class disagreement", make: func() *smtpserver.Backend {
-			return dataBackend(func(_ context.Context, reader io.Reader, _ *smtpserver.DataOptions) (smtp.DataResult, error) {
+		{name: "result without an answer", make: func() *smtpserver.Backend {
+			return dataBackend(func(_ context.Context, reader io.Reader, _ *smtpserver.DataOptions) (*smtpserver.DataResult, error) {
 				_, _ = io.Copy(io.Discard, reader)
-				return smtp.DataResult{{Code: 550, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 7, Detail: 1}}}, nil
+				return &smtpserver.DataResult{Recipients: smtp.DataResult{{Code: 354}}}, nil
+			})
+		}, want: "has code 354"},
+		{name: "class disagreement", make: func() *smtpserver.Backend {
+			return dataBackend(func(_ context.Context, reader io.Reader, _ *smtpserver.DataOptions) (*smtpserver.DataResult, error) {
+				_, _ = io.Copy(io.Discard, reader)
+				return &smtpserver.DataResult{Recipients: smtp.DataResult{{Code: 550, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 7, Detail: 1}}}}, nil
 			})
 		}, want: "classes disagree"},
 		{name: "reset panic", make: func() *smtpserver.Backend {
@@ -181,6 +187,7 @@ func TestCheckInspectsEverySuccessReply(t *testing.T) {
 		{name: "refusal", reply: &smtpserver.SuccessReply{Code: 550, Lines: []string{"no"}}, want: "code 550"},
 		{name: "no line", reply: &smtpserver.SuccessReply{Code: 250}, want: "no line"},
 		{name: "line break", reply: &smtpserver.SuccessReply{Code: 250, Lines: []string{"a\r\nb"}}, want: "cannot be sent"},
+		{name: "escape sequence", reply: &smtpserver.SuccessReply{Code: 250, Lines: []string{"\x1b[2J"}}, want: "cannot be sent"},
 		{name: "wrong class", reply: &smtpserver.SuccessReply{Code: 250, Enhanced: smtp.EnhancedCode{Class: 4}, Lines: []string{"a"}}, want: "cannot be sent"},
 	}
 	for name, set := range callbacks {
@@ -232,13 +239,13 @@ func TestCheckAcceptsARefusingOptionalHandler(t *testing.T) {
 }
 
 func conformingBackend() *smtpserver.Backend {
-	return dataBackend(func(_ context.Context, reader io.Reader, _ *smtpserver.DataOptions) (smtp.DataResult, error) {
+	return dataBackend(func(_ context.Context, reader io.Reader, _ *smtpserver.DataOptions) (*smtpserver.DataResult, error) {
 		_, _ = io.Copy(io.Discard, reader)
-		return smtp.DataResult{{Code: 250, Enhanced: smtp.EnhancedCode{Class: 2}}}, nil
+		return &smtpserver.DataResult{Recipients: smtp.DataResult{{Code: 250, Enhanced: smtp.EnhancedCode{Class: 2}}}}, nil
 	})
 }
 
-func dataBackend(data func(context.Context, io.Reader, *smtpserver.DataOptions) (smtp.DataResult, error)) *smtpserver.Backend {
+func dataBackend(data func(context.Context, io.Reader, *smtpserver.DataOptions) (*smtpserver.DataResult, error)) *smtpserver.Backend {
 	return &smtpserver.Backend{NewSession: func(context.Context, *smtpserver.ConnInfo, *smtpserver.NewSessionOptions) (*smtpserver.Session, error) {
 		return &smtpserver.Session{
 			Mail: func(context.Context, string, *smtp.MailOptions, *smtpserver.MailOptions) (*smtpserver.MailResult, error) {

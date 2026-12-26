@@ -27,6 +27,16 @@ tag is v0, failing the build once it is v1. Show that it works by planting an
 incompatible change in a test branch. Without the gate, "stable" is only a
 sentence in the README.
 
+The gate has a blind spot. `smtpserver` and `backendtest` import the root
+module's `internal/smtpwire`, and `smtpserver` also `internal/smtpsasl`. Go picks
+the newest root version a build asks for, so a root release that changes those
+packages can break an `smtpserver` that is already released, and `apidiff`
+ignores internal packages. Before v1, one of these is needed:
+
+- a CI job that builds and tests the latest `smtpserver/v*` tag against the
+  current root (proposed), or
+- copies of the two packages inside `smtpserver`.
+
 ## Part 4 — the words
 
 These places say v0.x today and must change together: `README.md` (status block

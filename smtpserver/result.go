@@ -4,20 +4,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/kiliant/go-smtp"
 )
 
 // SuccessReply is a complete positive RFC 5321 §4.2 reply that replaces the
 // framework's default one. A callback that has nothing special to say leaves
-// it nil.
+// it nil. When the callback returns an error, its result is ignored.
 //
-// A SuccessReply never decides anything: the callback's nil error already did.
-// A refusal is an *smtp.Error returned as the callback's error. When a
-// SuccessReply cannot be sent, because its code is not 2yz or its text breaks
-// reply framing, the framework reports the defect to ServerOptions.ErrorLog and
-// sends the default reply. Refusing instead would tell the peer to send again
-// what the backend has already accepted.
+// A refusal is an *smtp.Error returned as the callback's error, never a
+// SuccessReply. A 4yz or 5yz code here is a defect that the framework reports
+// to ServerOptions.ErrorLog and answers with 451: the backend meant to refuse,
+// so the recipient or sender does not count as accepted. A reply that cannot be
+// sent for any other reason is reported too, and the default reply is sent in
+// its place, because the backend has accepted the command.
 //
 // Callers constructing a SuccessReply literal must use keyed fields.
 type SuccessReply struct {
@@ -25,10 +26,14 @@ type SuccessReply struct {
 	Code int
 	// Enhanced is the RFC 3463 status code, of class 2. It precedes every
 	// line. The zero value sends none, for a reply whose lines have a syntax
-	// of their own, such as RFC 4141 CONNEG.
+	// of their own, such as RFC 4141 CONNEG. Such a reply can still carry the
+	// code in the text of its first line.
 	Enhanced smtp.EnhancedCode
-	// Lines is the reply text, one element per line and at least one. A line
-	// must not contain CR, LF or NUL.
+	// Lines is the reply text, one element per line and at least one. RFC 5321
+	// §4.2 allows printable US-ASCII, space and tab, and §4.5.3.1.5 limits a
+	// line to 512 octets with its code, the enhanced status and CRLF; a longer
+	// text must be split into several lines. Only VRFY and EXPN replies may
+	// contain UTF-8, and only when their options say so (RFC 6531 §3.7.4.2).
 	Lines []string
 
 	_ struct{}
@@ -157,20 +162,46 @@ func (r *ETRNResult) reply() *SuccessReply {
 	return r.Reply
 }
 
-var errSuccessReplyContract = errors.New("smtpserver: backend returned an unusable success reply; the default was sent")
+var errSuccessReplyContract = errors.New("smtpserver: backend returned an unusable success reply")
+
+// DataResult is the outcome of one RFC 5321 DATA, RFC 3030 BDAT or RFC 2033
+// LMTP Session.Data call. It says for each recipient whether the message was
+// accepted, so unlike the other results it can also carry refusals.
+//
+// Callers constructing a DataResult literal must use keyed fields.
+type DataResult struct {
+	// Recipients holds one element in SMTP mode, for the whole message. In LMTP
+	// mode it holds one for each accepted RCPT, in the order they were issued
+	// and including duplicates, each naming its recipient.
+	Recipients smtp.DataResult
+
+	_ struct{}
+	_ notComparable
+}
 
 // successReply returns the reply to send after command succeeded: custom when
-// it can be sent as it is, otherwise fallback.
-func (s *commandSession) successReply(command string, custom *SuccessReply, fallback wireReply) wireReply {
+// it can be sent as it is, otherwise fallback. refused reports that custom is a
+// refusal, which the caller must then act on.
+func (s *commandSession) successReply(command string, custom *SuccessReply, fallback wireReply) (reply wireReply, refused bool) {
 	if custom == nil {
-		return fallback
+		return fallback, false
 	}
-	reply := wireReply{code: custom.Code, enhanced: custom.Enhanced, lines: custom.Lines}
-	if err := checkSuccessReply(reply); err != nil {
+	reply = wireReply{code: custom.Code, enhanced: custom.Enhanced, lines: custom.Lines}
+	enhanced, repaired := normalizeEnhancedCode(custom.Code, custom.Enhanced)
+	reply.enhanced = enhanced
+	err := checkSuccessReply(reply)
+	if err == nil && repaired {
+		err = fmt.Errorf("enhanced status %s with code %d", custom.Enhanced, custom.Code)
+	} else if err != nil {
+		reply = fallback
+	}
+	if class := custom.Code / 100; class == 4 || class == 5 {
+		reply, refused = temporaryFailure(), true
+	}
+	if err != nil {
 		s.server.reportError(fmt.Errorf("%w: %s: %w", errSuccessReplyContract, command, err), s.info)
-		return fallback
 	}
-	return reply
+	return reply, refused
 }
 
 func checkSuccessReply(reply wireReply) error {
@@ -180,6 +211,15 @@ func checkSuccessReply(reply wireReply) error {
 	if len(reply.lines) == 0 {
 		return errors.New("no text line")
 	}
+	for i, line := range reply.lines {
+		if strings.IndexFunc(line, func(r rune) bool { return r < 0x80 && !printableReplyRune(r) }) >= 0 {
+			return fmt.Errorf("control character in line %d", i+1)
+		}
+	}
 	// The encoder is the authority on what can be sent.
 	return encodeWireReply(io.Discard, reply)
+}
+
+func temporaryFailure() wireReply {
+	return wireReply{code: 451, enhanced: smtp.EnhancedCode{Class: 4, Subject: 3, Detail: 0}, text: "Temporary server failure"}
 }

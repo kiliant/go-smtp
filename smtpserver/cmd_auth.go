@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/kiliant/go-smtp"
@@ -43,6 +44,7 @@ func (s *commandSession) handleAUTH(command smtpwire.Command) (commandAction, er
 		return s.authExchangeError(err)
 	}
 	var authoritative *AuthResult
+	needsProof := false // the client has yet to prove what authoritative says
 	for {
 		if step.Verification != nil {
 			verification, result, verifyErr := s.verifyAUTH(step.Verification)
@@ -50,6 +52,7 @@ func (s *commandSession) handleAUTH(command smtpwire.Command) (commandAction, er
 				return s.backendReply("AUTH", verifyErr, 454, "Temporary authentication failure")
 			}
 			authoritative = result
+			needsProof = verification.Keys != nil
 			step, err = responder.Continue(verification)
 			if err != nil {
 				return s.authExchangeError(err)
@@ -93,7 +96,10 @@ func (s *commandSession) handleAUTH(command smtpwire.Command) (commandAction, er
 		if !step.Done {
 			return commandAction{}, errors.New("smtpserver: SASL responder made no progress")
 		}
-		if !step.Accepted {
+		if !step.Accepted && needsProof {
+			return s.authFailure(nil)
+		}
+		if !step.Accepted || authoritative != nil && authoritative.Failure != nil {
 			return s.authFailure(authoritative)
 		}
 		commitCtx, commitCancel := s.commandContext(s.server.timeouts.command)
@@ -161,6 +167,11 @@ func (s *commandSession) verifyAUTH(request *smtpsasl.VerificationRequest) (smtp
 		}
 		result := &keys.Result
 		verification := authVerification(result)
+		if len(keys.StoredKey) != 0 {
+			// The client must prove the password before it learns why it is
+			// refused.
+			verification.Accepted = true
+		}
 		if verification.Accepted {
 			verification.Keys = &smtpsasl.SCRAMKeys{Salt: append([]byte(nil), keys.Salt...), Iterations: keys.Iterations, StoredKey: append([]byte(nil), keys.StoredKey...), ServerKey: append([]byte(nil), keys.ServerKey...)}
 		}
@@ -191,12 +202,15 @@ func authVerification(result *AuthResult) smtpsasl.Verification {
 func (s *commandSession) authFailure(result *AuthResult) (commandAction, error) {
 	reply := wireReply{code: 535, enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 8}, text: "Authentication credentials invalid"}
 	if result != nil && result.Failure != nil && result.Failure.Err != nil {
-		reply = errorReply("AUTH", result.Failure.Err, 535, reply.text)
+		var cause error
+		if reply, cause = errorReply(result.Failure.Err, 535, reply.text); cause != nil {
+			s.server.reportError(fmt.Errorf("smtpserver: AUTH backend: %w", cause), s.info)
+		}
 	}
 	if err := s.writeReply(reply); err != nil {
 		return commandAction{}, err
 	}
-	return commandAction{synchronizationPoint: true}, nil
+	return commandAction{synchronizationPoint: true, closeConnection: reply.code == closingCode}, nil
 }
 
 func (s *commandSession) authExchangeError(err error) (commandAction, error) {

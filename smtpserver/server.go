@@ -24,6 +24,7 @@ const (
 	defaultDataTimeout             = 10 * time.Minute
 )
 
+// defaultAuthMechanismsAfterTLS is also the list of every implemented mechanism.
 var defaultAuthMechanismsAfterTLS = []string{
 	"SCRAM-SHA-256-PLUS",
 	"SCRAM-SHA-256",
@@ -112,17 +113,22 @@ type ServerOptions struct {
 	RequireAuth bool
 	// AuthMechanismsBeforeTLS is an ordered, case-insensitive allowlist. Nil
 	// selects the safe default of no plaintext AUTH advertisement; a non-nil
-	// empty slice disables it explicitly.
+	// empty slice disables it explicitly. A name the framework does not
+	// implement is a configuration error.
 	AuthMechanismsBeforeTLS []string
 	// AuthMechanismsAfterTLS is an ordered, case-insensitive allowlist. Nil
 	// selects every SASL responder implemented by the framework; a non-nil
-	// empty slice disables AUTH after TLS.
+	// empty slice disables AUTH after TLS. A name the framework does not
+	// implement is a configuration error.
 	AuthMechanismsAfterTLS []string
 	// Trace receives redacted protocol-line events. It never receives SASL
-	// payloads or message content.
+	// payloads or message content. It is called from every connection's
+	// goroutine and must be safe for concurrent use.
 	Trace func(smtp.TraceEvent)
-	// ErrorLog receives framework and backend-contract defects. Nil discards
-	// them; protocol outcomes still reach the peer where framing permits.
+	// ErrorLog receives framework and backend-contract defects, and the cause of
+	// a refusal that the peer does not learn. Nil discards them; protocol
+	// outcomes still reach the peer where framing permits. It is called from
+	// every connection's goroutine and must be safe for concurrent use.
 	ErrorLog func(ErrorEvent)
 
 	_ struct{}

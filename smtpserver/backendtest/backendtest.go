@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	smtp "github.com/kiliant/go-smtp"
 	"github.com/kiliant/go-smtp/internal/smtpwire"
 	"github.com/kiliant/go-smtp/smtpserver"
 )
@@ -24,7 +25,8 @@ import (
 type Options struct {
 	// Mode selects SMTP or LMTP. Empty means SMTP.
 	Mode smtpserver.Mode
-	// ReversePath is the parsed MAIL FROM path used by the check.
+	// ReversePath is the parsed MAIL FROM path used by the check. Empty selects
+	// the default, so the null reverse-path cannot be checked here.
 	ReversePath string
 	// Recipients are parsed RCPT TO paths the backend is expected to accept.
 	Recipients []string
@@ -42,6 +44,9 @@ type Options struct {
 // those of the optional Verify, Expand, Help and ETRN handlers, which it calls
 // once each when they are set; a refusal by one of those is not a defect. It
 // reports each independent defect through t instead of stopping at the first.
+//
+// Run delivers a message and may start a queue run, so give it a backend that
+// belongs to the test. A later version may check more of the contract.
 func Run(ctx context.Context, t *testing.T, backend *smtpserver.Backend, opts *Options) {
 	t.Helper()
 	for _, problem := range check(ctx, backend, normalizedOptions(opts)) {
@@ -162,7 +167,11 @@ func checkTransaction(ctx context.Context, session *smtpserver.Session, opts che
 		}
 	}
 	reader := &trackingReader{Reader: strings.NewReader(string(opts.message))}
-	result, callErr := session.Data(ctx, reader, nil)
+	outcome, callErr := session.Data(ctx, reader, nil)
+	var result smtp.DataResult
+	if outcome != nil {
+		result = outcome.Recipients
+	}
 	if !reader.exhausted {
 		problems = append(problems, "backendtest: Session.Data did not consume the complete reader")
 	}
@@ -185,6 +194,10 @@ func checkTransaction(ctx context.Context, session *smtpserver.Session, opts che
 		}
 	}
 	for i, item := range result {
+		if class := item.Code / 100; class != 2 && class != 4 && class != 5 {
+			problems = append(problems, fmt.Sprintf("backendtest: Data result %d has code %d, want 2yz, 4yz or 5yz", i, item.Code))
+			continue
+		}
 		if item.Code/100 != item.Enhanced.Class && item.Enhanced.String() != "" {
 			problems = append(problems, fmt.Sprintf("backendtest: Data result %d reply/enhanced classes disagree", i))
 		}
@@ -238,6 +251,11 @@ func inspectReply(handler string, reply *smtpserver.SuccessReply) []string {
 	}
 	if len(reply.Lines) == 0 {
 		return []string{fmt.Sprintf("backendtest: Session.%s success reply has no line", handler)}
+	}
+	for i, line := range reply.Lines {
+		if strings.IndexFunc(line, func(r rune) bool { return r < 0x20 && r != '\t' || r == 0x7f }) >= 0 {
+			return []string{fmt.Sprintf("backendtest: Session.%s success reply cannot be sent: control character in line %d", handler, i+1)}
+		}
 	}
 	var enhanced *smtpwire.EnhancedCode
 	if reply.Enhanced.String() != "" {

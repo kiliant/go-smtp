@@ -193,9 +193,9 @@ func extensionTestSession() *Session {
 			recipients = append(recipients, recipient)
 			return nil, nil
 		},
-		Data: func(_ context.Context, reader io.Reader, _ *DataOptions) (smtp.DataResult, error) {
+		Data: func(_ context.Context, reader io.Reader, _ *DataOptions) (*DataResult, error) {
 			_, _ = io.Copy(io.Discard, reader)
-			return smtp.DataResult{{Command: "DATA", Code: 250, Text: "OK"}}, nil
+			return &DataResult{Recipients: smtp.DataResult{{Command: "DATA", Code: 250, Text: "OK"}}}, nil
 		},
 		Reset: func(context.Context, ResetReason, *ResetOptions) { recipients = nil },
 		Close: func(context.Context, *CloseOptions) {},
