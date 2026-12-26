@@ -272,7 +272,7 @@ func (s *commandSession) handleMail(command smtpwire.Command) (commandAction, er
 		s.clearTransaction()
 		return s.backendReply("MAIL", err, 451, "Temporary server failure")
 	}
-	reply, refused := s.successReply("MAIL", result.reply(), wireReply{code: 250, enhanced: smtp.EnhancedCode{Class: 2, Subject: 1, Detail: 0}, text: "Sender OK"})
+	reply, refused := s.successReply("MAIL", result.reply(), wireReply{code: 250, enhanced: smtp.EnhancedCode{Class: 2, Subject: 1, Detail: 0}, text: "Sender OK"}, false)
 	if refused {
 		ctx, cancel := s.commandContext(s.server.timeouts.command)
 		s.lifecycle.reset(ctx, ResetFailed)
@@ -316,7 +316,7 @@ func (s *commandSession) handleRcpt(command smtpwire.Command) (commandAction, er
 	if err != nil {
 		return s.backendReply("RCPT", err, 451, "Temporary server failure")
 	}
-	reply, refused := s.successReply("RCPT", result.reply(), wireReply{code: 250, enhanced: smtp.EnhancedCode{Class: 2, Subject: 1, Detail: 5}, text: "Recipient OK"})
+	reply, refused := s.successReply("RCPT", result.reply(), wireReply{code: 250, enhanced: smtp.EnhancedCode{Class: 2, Subject: 1, Detail: 5}, text: "Recipient OK"}, s.smtpUTF8)
 	if refused {
 		return commandAction{}, s.writeReply(reply)
 	}
@@ -373,15 +373,6 @@ func (s *commandSession) cutSMTPUTF8(argument string) (value string, utf8 bool) 
 	return strings.TrimRight(argument[:i], " "), true
 }
 
-// withoutUTF8 replaces a VRFY or EXPN reply that needs UTF-8 when the client did
-// not ask for it. RFC 6531 section 3.7.4.2 asks for 252 with X.6.8 then.
-func withoutUTF8(reply wireReply, allowed bool) wireReply {
-	if allowed || !hasNonASCII(strings.Join(reply.lines, "")) {
-		return reply
-	}
-	return wireReply{code: 252, enhanced: smtp.EnhancedCode{Class: 2, Subject: 6, Detail: 8}, text: "Showing the mailbox name requires SMTPUTF8"}
-}
-
 func (s *commandSession) handleVRFY(command smtpwire.Command) (commandAction, error) {
 	if command.Argument == "" {
 		return s.syntaxReply("VRFY address")
@@ -398,10 +389,9 @@ func (s *commandSession) handleVRFY(command smtpwire.Command) (commandAction, er
 	result, err := s.backend.Verify(ctx, address, &VerifyOptions{SMTPUTF8: utf8})
 	cancel()
 	if err != nil {
-		return s.backendReply("VRFY", err, 451, "Temporary server failure")
+		return s.refuse("VRFY", err, 451, "Temporary server failure", utf8)
 	}
-	reply, _ := s.successReply("VRFY", result.reply(), fallback)
-	reply = withoutUTF8(reply, utf8)
+	reply, _ := s.successReply("VRFY", result.reply(), fallback, utf8)
 	if err := s.writeReply(reply); err != nil {
 		return commandAction{}, err
 	}
@@ -420,10 +410,9 @@ func (s *commandSession) handleEXPN(command smtpwire.Command) (commandAction, er
 	result, err := s.backend.Expand(ctx, list, &ExpandOptions{SMTPUTF8: utf8})
 	cancel()
 	if err != nil {
-		return s.backendReply("EXPN", err, 451, "Temporary server failure")
+		return s.refuse("EXPN", err, 451, "Temporary server failure", utf8)
 	}
-	reply, _ := s.successReply("EXPN", result.reply(), wireReply{code: 252, enhanced: smtp.EnhancedCode{Class: 2, Subject: 5, Detail: 2}, text: "Cannot EXPN list, but will accept message"})
-	reply = withoutUTF8(reply, utf8)
+	reply, _ := s.successReply("EXPN", result.reply(), wireReply{code: 252, enhanced: smtp.EnhancedCode{Class: 2, Subject: 5, Detail: 2}, text: "Cannot EXPN list, but will accept message"}, utf8)
 	if err := s.writeReply(reply); err != nil {
 		return commandAction{}, err
 	}
@@ -440,7 +429,7 @@ func (s *commandSession) handleHELP(command smtpwire.Command) (commandAction, er
 	if err != nil {
 		return s.backendReply("HELP", err, 451, "Temporary server failure")
 	}
-	reply, _ := s.successReply("HELP", result.reply(), wireReply{code: 214, enhanced: smtp.EnhancedCode{Class: 2, Subject: 0, Detail: 0}, text: "See RFC 5321"})
+	reply, _ := s.successReply("HELP", result.reply(), wireReply{code: 214, enhanced: smtp.EnhancedCode{Class: 2, Subject: 0, Detail: 0}, text: "See RFC 5321"}, s.smtpUTF8)
 	if err := s.writeReply(reply); err != nil {
 		return commandAction{}, err
 	}
@@ -460,7 +449,7 @@ func (s *commandSession) handleETRN(command smtpwire.Command) (commandAction, er
 	if err != nil {
 		return s.backendReply("ETRN", err, 451, "Temporary server failure")
 	}
-	reply, _ := s.successReply("ETRN", result.reply(), wireReply{code: 250, enhanced: smtp.EnhancedCode{Class: 2, Subject: 0, Detail: 0}, text: "Queuing started"})
+	reply, _ := s.successReply("ETRN", result.reply(), wireReply{code: 250, enhanced: smtp.EnhancedCode{Class: 2, Subject: 0, Detail: 0}, text: "Queuing started"}, s.smtpUTF8)
 	if err := s.writeReply(reply); err != nil {
 		return commandAction{}, err
 	}
@@ -489,7 +478,11 @@ func (s *commandSession) notImplementedReply(command string) (commandAction, err
 }
 
 func (s *commandSession) backendReply(command string, err error, fallbackCode int, fallbackText string) (commandAction, error) {
-	reply, cause := errorReply(err, fallbackCode, fallbackText)
+	return s.refuse(command, err, fallbackCode, fallbackText, s.smtpUTF8)
+}
+
+func (s *commandSession) refuse(command string, err error, fallbackCode int, fallbackText string, utf8Requested bool) (commandAction, error) {
+	reply, cause := errorReply(command, err, fallbackCode, fallbackText, utf8Requested)
 	if cause != nil {
 		s.server.reportError(fmt.Errorf("smtpserver: %s backend: %w", command, cause), s.info)
 	}
