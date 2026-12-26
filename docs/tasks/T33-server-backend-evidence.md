@@ -36,3 +36,24 @@ evidence than an independent user, and T34's release notes say so.
 
 - Both backends pass `backendtest`, their own tests with `-race`, and interop.
 - "Findings" is filled in, even if it says that there were none.
+
+## Findings
+
+Written on 2026-12-26. "Fixed" means fixed in T32's pull request, before the
+contract is frozen.
+
+| # | What the backend ran into | Outcome |
+|---|---|---|
+| 1 | Relay: a refusal with several lines, which is how `smtpclient` returns a multi-line reply, ended the client's connection without an answer. After the final dot the client could not know whether the message was accepted | **Fixed**: every line is sent |
+| 2 | Relay: `smtpclient` reports a broken upstream reply such as 354 as an `*smtp.Error` with that code. Passed on unchanged, it was sent to the client; a 250 in an error would have been a success | **Fixed**: only 4yz and 5yz refuse, anything else is 451 and goes to `ErrorLog` |
+| 3 | Relay: a session bound to an upstream connection that is gone could not end itself. 421 was sent, and the session went on | **Fixed**: 421 closes the connection |
+| 4 | Relay: the reason for a refusal, `smtp.Error.Err`, and an error from `NewSession` were visible nowhere | **Fixed**: `ErrorLog` receives both |
+| 5 | Both: `Shutdown` waited for idle clients until its context expired, and they got no 421 | **Fixed** |
+| 6 | Both: `Shutdown` cancels handler contexts at once. A relay then loses a transfer in progress, possibly after the final dot, and the client sends the message again. `SERVER-DESIGN.md` promises both this and that transactions in progress may finish | **Open: needs the human's decision before v1** |
+| 7 | Relay: the framework offers `8BITMIME` and `SMTPUTF8` in every session. A relay whose upstream lacks them can only refuse at `MAIL` | Works, additive later |
+| 8 | Relay: an SMTP client gets one reply for all recipients, an LMTP upstream gives one for each. The relay takes one recipient per message then | A property of SMTP, not of the contract |
+| 9 | Maildir: `smtp.RecipientResult` has no place for the internal cause of a failed mailbox, so the backend logs it itself | Works, additive later in `DataResult` |
+| 10 | Relay: `smtpclient.Rcpt` does not return the text and code of a success, so 251 from upstream becomes 250 | Client side, additive later |
+
+None of the open rows other than 6 needs a change of the contract. No backend had
+to work around it.

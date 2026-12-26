@@ -100,6 +100,9 @@ v0.x; the changes make room for everything that has to be additive afterwards.
 - `ETRN` is advertised in SMTP mode when `Session.ETRN` is set. Clients that look
   for the keyword, `smtpclient` among them, did not use it before.
 
+- Two example backends: `examples/relay` passes mail on while the client waits,
+  and `examples/maildir` stores it durably. They are not supported packages.
+
 ### Fixed
 
 - **A refusal with several lines of text no longer drops the connection.** The

@@ -156,6 +156,20 @@ file would make the test assert nothing while still passing.
 
 ## Delivery scenarios
 
+`interop/backends/` runs the example `smtpserver` backends (T33) as programs,
+with Postfix as the sending MTA. In each case the mail queue must drain and every
+recipient must have exactly one copy:
+
+```bash
+go test -count=1 -race -tags=interop ./interop/backends
+```
+
+| Scenario | What it proves |
+|---|---|
+| Relay, SMTP and LMTP | the message arrives unchanged; a two-line refusal from upstream reaches the sender in Postfix's bounce |
+| Relay with the upstream server down | Postfix keeps the message and delivers it once later |
+| Maildir, SMTP and LMTP | complete files; a full mailbox delays only its own copy |
+
 `interop/delivery/` drives `smtpdeliver` against the same servers. DNS is faked
 and SMTP is real: a scripted resolver hands out MX hosts, addresses, TXT and
 TLSA records, and the `Dial` hook maps each address to a container's host port.
