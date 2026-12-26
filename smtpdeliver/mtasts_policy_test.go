@@ -587,3 +587,50 @@ func TestMemoryPolicyCache(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestRefreshPolicyDeadlineSeenByTheNetworkFirst: a caller deadline that a
+// lookup or fetch notices before the context's own timer is a call error, not
+// a failed refresh, and must not start the RFC 8461 §3.3 fetch backoff.
+func TestRefreshPolicyDeadlineSeenByTheNetworkFirst(t *testing.T) {
+	refresh := func(t *testing.T, h *mtastsHarness, ctx context.Context) {
+		t.Helper()
+		if got, err := h.d.RefreshPolicy(ctx, "example.com", nil); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("RefreshPolicy = %+v, %v; want the caller's deadline", got, err)
+		}
+	}
+	in := func(d time.Duration) lateTimerContext {
+		return lateTimerContext{context.Background(), time.Now().Add(d)}
+	}
+	t.Run("before the call", func(t *testing.T) {
+		h := newMTASTSHarness(t)
+		h.d.mtasts.cache.Load = func(context.Context, *PolicyCacheLoadRequest) (PolicyCacheEntry, bool, error) {
+			t.Error("the cache was read after the deadline")
+			return PolicyCacheEntry{}, false, nil
+		}
+		refresh(t, h, in(-time.Second))
+	})
+	t.Run("TXT lookup", func(t *testing.T) {
+		h := newMTASTSHarness(t)
+		h.d.resolver.LookupTXT = func(ctx context.Context, _ *LookupTXTRequest) (TXTLookup, error) {
+			deadline, _ := ctx.Deadline()
+			time.Sleep(time.Until(deadline))
+			return TXTLookup{}, errors.New("i/o timeout")
+		}
+		refresh(t, h, in(50*time.Millisecond))
+	})
+	t.Run("policy fetch", func(t *testing.T) {
+		h := newMTASTSHarness(t)
+		ctx := in(300 * time.Millisecond)
+		h.srv.setHandler(func(w http.ResponseWriter, _ *http.Request) {
+			time.Sleep(time.Until(ctx.deadline))
+			w.WriteHeader(http.StatusInternalServerError)
+		})
+		refresh(t, h, ctx)
+		if h.srv.requests.Load() == 0 {
+			t.Fatal("the deadline passed before the fetch; the case tests nothing")
+		}
+		if h.d.mtasts.inBackoff("example.com live1", h.now) {
+			t.Error("the caller's deadline started the fetch backoff")
+		}
+	})
+}

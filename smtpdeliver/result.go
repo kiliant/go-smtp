@@ -54,18 +54,27 @@ type RecipientOutcome struct {
 	// Reply is the RFC 5321 reply that decided the outcome, positive or
 	// negative, or nil if none did. A positive reply is kept because it can
 	// carry the remote queue identifier a caller's RFC 3464 report quotes.
-	// Reply.Err returns the *smtp.Error for a negative one. A permanent MAIL
-	// rejection is recorded with Command "MAIL".
+	// Reply.Err returns the *smtp.Error for a negative one.
+	//
+	// Reply.Command names what was answered. A reply to the whole session or
+	// message is recorded for each recipient it decided, so besides "RCPT",
+	// "DATA" and "BDAT" it can be "MAIL", "greeting", "EHLO", "HELO" or
+	// "STARTTLS".
+	// The set is open: later releases may add commands.
 	Reply *smtp.RecipientResult
-	// Status is the RFC 3463 enhanced status describing the outcome: the
-	// reply's own code when the server sent one, otherwise a code the
-	// Deliverer assigns to a local failure, such as 5.1.10 for null MX (RFC
-	// 7505 §4.1) or 5.4.6 for a routing loop (RFC 3463 §3.5). It is zero when
-	// neither applies.
+	// Status is the RFC 3463 enhanced status describing the outcome. A code
+	// the Deliverer assigns comes first: for a local failure, such as 5.1.10
+	// for null MX (RFC 7505 §4.1) or 5.4.6 for a routing loop (RFC 3463
+	// §3.5), and for the verdict that no MX host can take the message, such
+	// as 5.7.10 when none meets REQUIRETLS (RFC 8689 §4.2.1), even if Reply
+	// holds a code of its own. Otherwise it is the code in Reply. It is zero
+	// when neither applies.
 	Status smtp.EnhancedCode
 	// Cause is the non-reply failure that decided the outcome, such as a DNS,
 	// policy, TLS or transport error, with its original chain for errors.Is
-	// and errors.As.
+	// and errors.As. It is set together with Reply when the reply alone does
+	// not explain the outcome, such as one that is not valid at its point in
+	// the protocol.
 	Cause error
 	// Attempt indexes DestinationResult.Attempts for the attempt that made
 	// the outcome final, or is -1 when no attempt did, such as for a routing
@@ -90,14 +99,20 @@ type AttemptResult struct {
 	// Address is the IP address and port dialled, or the zero value if no
 	// address was selected.
 	Address netip.AddrPort
-	// Stage is the furthest stage the attempt reached.
+	// Stage is the stage at which the attempt ended. EHLO is repeated after
+	// STARTTLS (RFC 3207 §4.2), so this can be StageHello after TLS was
+	// established.
 	Stage AttemptStage
 	// Policies are the transport policies (RFC 8461, RFC 7672) applied to the
 	// attempt and how each fared.
 	Policies []PolicyResult
-	// Cause is why the attempt ended before completing its transaction, or
-	// nil if it completed one. A completed transaction can still carry
-	// negative replies; those are recorded on the recipient outcomes.
+	// Cause is why the attempt ended when no server reply ended it: a
+	// connection, TLS, policy or transport failure, or a decision not to
+	// continue, such as a missing extension. It is nil when a server reply
+	// ended the attempt, positive or negative, at any stage, so nil does not
+	// mean success. RecipientOutcome.Reply holds only the reply that decided a
+	// recipient's outcome; when a later attempt decided it, this attempt's
+	// reply is not in the Result.
 	Cause error
 
 	_ struct{}
@@ -167,7 +182,8 @@ const (
 	StageConnect AttemptStage = "connect"
 	// StageGreeting is reading the 220 greeting (RFC 5321 §3.1).
 	StageGreeting AttemptStage = "greeting"
-	// StageHello is EHLO negotiation (RFC 5321 §4.1.1.1).
+	// StageHello is EHLO negotiation, or the HELO fallback (RFC 5321
+	// §4.1.1.1).
 	StageHello AttemptStage = "hello"
 	// StageTLS is STARTTLS and certificate validation (RFC 3207).
 	StageTLS AttemptStage = "tls"
@@ -178,8 +194,8 @@ const (
 	// StageContent is transferring and completing the content (RFC 5321
 	// §4.1.1.4).
 	StageContent AttemptStage = "content"
-	// StageComplete means the transaction finished, whatever its replies
-	// (RFC 5321 §3.3).
+	// StageComplete means final replies to the content arrived, whatever
+	// they said (RFC 5321 §3.3).
 	StageComplete AttemptStage = "complete"
 )
 

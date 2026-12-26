@@ -158,7 +158,7 @@ func (p *routePlanner) resolveMX(ctx context.Context, domain string) ([]routeHos
 	answer, err := p.d.resolver.LookupMX(lookupCtx, &LookupMXRequest{Name: domain})
 	cancel()
 	p.d.emit(Event{Kind: EventLookup, Domain: domain, Cause: err})
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	if ctxErr := contextEnded(ctx); ctxErr != nil {
 		return nil, nil, ctxErr
 	}
 	if err != nil {
@@ -305,7 +305,7 @@ func (p *routePlanner) resolveHost(ctx context.Context, domain string, host rout
 	answer, err := p.d.resolver.LookupIP(lookupCtx, &LookupIPRequest{Name: host.name})
 	cancel()
 	p.d.emit(Event{Kind: EventLookup, Domain: domain, MX: host.name, Cause: err})
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	if ctxErr := contextEnded(ctx); ctxErr != nil {
 		return nil, ctxErr
 	}
 	skip := func(cause error) ([]routeStep, error) {

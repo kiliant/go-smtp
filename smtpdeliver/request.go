@@ -17,12 +17,21 @@ import (
 //
 // Callers constructing a Request literal must use keyed fields.
 type Request struct {
-	// EnvelopeFrom is the RFC 5321 §4.1.1.2 reverse-path. Empty sends the null
-	// reverse-path "<>".
+	// EnvelopeFrom is the RFC 5321 §4.1.1.2 reverse-path, without angle
+	// brackets. Empty sends the null reverse-path "<>". A path that is not
+	// ASCII needs MailOptions.Transport.SMTPUTF8 (RFC 6531 §3.2).
 	EnvelopeFrom string
 	// MailOptions carries MAIL FROM parameters (RFC 5321 §4.1.1.2). It is
-	// cloned per attempt. Its Transport.Size, if set, must agree with
+	// never modified. Its Transport.Size, if set, must agree with
 	// Message.Size.
+	//
+	// Not every MX host supports every parameter. SIZE (RFC 1870) and the
+	// parameters in Delivery.DSN (RFC 3461) are left out for a server that
+	// does not advertise them. Any other parameter a server does not advertise is never sent to
+	// it: the attempt on that server fails and the next candidate is tried.
+	//
+	// Extra must not set SIZE, BODY, SMTPUTF8 or REQUIRETLS. These decide
+	// which servers may receive the message, so they have typed fields.
 	MailOptions *smtp.MailOptions
 	// Message supplies the content, opened afresh for every transfer attempt.
 	Message MessageSource
@@ -59,10 +68,15 @@ type Destination struct {
 //
 // Callers constructing a Recipient literal must use keyed fields.
 type Recipient struct {
-	// Address is the forward-path mailbox, sent in RCPT TO.
+	// Address is the forward-path mailbox sent in RCPT TO, without angle
+	// brackets. An address that is not ASCII needs
+	// MailOptions.Transport.SMTPUTF8 (RFC 6531 §3.2).
 	Address string
-	// Options carries RCPT TO parameters (RFC 5321 §4.1.1.3). It is cloned
-	// per attempt.
+	// Options carries RCPT TO parameters (RFC 5321 §4.1.1.3). It is never
+	// modified. The parameters in Delivery.DSN (RFC 3461) are left out for a
+	// server that does not advertise DSN. Any other parameter a server does not advertise
+	// is never sent to it: this recipient alone fails on that server and
+	// stays pending for the next candidate.
 	Options *smtp.RcptOptions
 
 	_ struct{}
@@ -131,6 +145,13 @@ func (d *Deliverer) validateRequest(request *Request) ([]destination, error) {
 			return nil, fmt.Errorf("smtpdeliver: Request.Message.Size %d disagrees with MailOptions.Transport.Size %d", *size, *mo.Transport.Size)
 		}
 	}
+	smtpUTF8 := request.MailOptions != nil && request.MailOptions.Transport != nil && request.MailOptions.Transport.SMTPUTF8
+	if err := validatePath("EnvelopeFrom", request.EnvelopeFrom, smtpUTF8, true); err != nil {
+		return nil, err
+	}
+	if err := validateMailOptions(request.EnvelopeFrom, request.MailOptions); err != nil {
+		return nil, err
+	}
 	if len(request.Destinations) == 0 {
 		return nil, errors.New("smtpdeliver: Request has no destinations")
 	}
@@ -154,6 +175,13 @@ func (d *Deliverer) validateRequest(request *Request) ([]destination, error) {
 		for k, rcpt := range dest.Recipients {
 			if rcpt.Address == "" {
 				return nil, fmt.Errorf("smtpdeliver: Destinations[%d].Recipients[%d] has an empty address", i, k)
+			}
+			where := fmt.Sprintf("Destinations[%d].Recipients[%d]", i, k)
+			if err := validatePath(where, rcpt.Address, smtpUTF8, false); err != nil {
+				return nil, err
+			}
+			if err := validateRcptOptions(where, rcpt.Address, rcpt.Options); err != nil {
+				return nil, err
 			}
 		}
 		out = append(out, destination{domain: domain, recipients: append([]Recipient(nil), dest.Recipients...)})
@@ -192,4 +220,57 @@ func normalizeDomain(name string) (string, error) {
 		}
 	}
 	return strings.ToLower(trimmed), nil
+}
+
+// validatePath rejects addresses no SMTP command can carry: framing
+// characters that would end or split a path, a space outside a quoted-string
+// (RFC 5321 §4.1.2) and, without SMTPUTF8 requested, non-ASCII (RFC 6531
+// §3.2). Doing this before any I/O
+// keeps one malformed recipient from failing every candidate as if the
+// servers were at fault.
+func validatePath(where, path string, smtpUTF8, allowEmpty bool) error {
+	if path == "" {
+		if allowEmpty {
+			return nil
+		}
+		return fmt.Errorf("smtpdeliver: %s is empty", where)
+	}
+	quoted := false
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		if quoted && c == '\\' && i+1 < len(path) && path[i+1] >= 0x20 && path[i+1] < 0x7f && path[i+1] != '<' && path[i+1] != '>' {
+			i++ // quoted-pairSMTP
+			continue
+		}
+		if c == '"' {
+			quoted = !quoted
+		}
+		switch {
+		case c < 0x20 || c == 0x7f || c == ' ' && !quoted || c == '<' || c == '>':
+			return fmt.Errorf("smtpdeliver: %s %q contains %q, which cannot appear in an SMTP path (RFC 5321 §4.1.2)", where, path, c)
+		case c >= 0x80 && !smtpUTF8:
+			return fmt.Errorf("smtpdeliver: %s %q is not ASCII; set MailOptions.Transport.SMTPUTF8 (RFC 6531 §3.2)", where, path)
+		}
+	}
+	return nil
+}
+
+// validateParams checks caller-supplied esmtp-params against RFC 5321
+// §4.1.2: an esmtp-keyword of letters, digits and "-", and an optional value
+// of visible ASCII other than "=".
+func validateParams(where string, params []smtp.Param) error {
+	for i, p := range params {
+		if p.Keyword == "" || !isAlnum(p.Keyword[0]) {
+			return fmt.Errorf("smtpdeliver: %s[%d] has an invalid keyword %q (RFC 5321 §4.1.2)", where, i, p.Keyword)
+		}
+		for j := 1; j < len(p.Keyword); j++ {
+			if c := p.Keyword[j]; !isAlnum(c) && c != '-' {
+				return fmt.Errorf("smtpdeliver: %s[%d] has an invalid keyword %q (RFC 5321 §4.1.2)", where, i, p.Keyword)
+			}
+		}
+		if !isParamValue(p.Value) {
+			return fmt.Errorf("smtpdeliver: %s[%d] %s has an invalid value (RFC 5321 §4.1.2)", where, i, p.Keyword)
+		}
+	}
+	return nil
 }
