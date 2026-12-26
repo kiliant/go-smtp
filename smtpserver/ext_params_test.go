@@ -2,6 +2,7 @@ package smtpserver
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/kiliant/go-smtp"
@@ -194,5 +195,33 @@ func extensionTestValue(keyword string) string {
 		return "rfc822;user@example.test"
 	default:
 		return "value"
+	}
+}
+
+// TestTextParametersFollowTheirGrammar covers values RFC 3461 and RFC 3865 do
+// not allow. A backend that passes them on, a relay above all, would have the
+// whole message refused by the next server.
+func TestTextParametersFollowTheirGrammar(t *testing.T) {
+	mail := mailParameterFeatures{extensions: map[smtp.Extension]string{smtp.ExtDSN: "", smtp.ExtNoSoliciting: ""}}
+	rcpt := map[smtp.Extension]string{smtp.ExtDSN: ""}
+	for value, ok := range map[string]bool{
+		"id": true, "with+20space": true, "with+09tab": true, "~": true,
+		"+0D+0Ax": false, "+7F": false, "+00": false, "+1F": false, "+C3+BC": false,
+	} {
+		_, mailErr := parseMailParameters([]smtpwire.Param{{Keyword: "ENVID", Value: value}}, mail)
+		_, rcptErr := parseRcptParameters([]smtpwire.Param{{Keyword: "ORCPT", Value: "rfc822;" + value}}, rcpt)
+		if (mailErr == nil) != ok || (rcptErr == nil) != ok {
+			t.Errorf("%q: ENVID %v, ORCPT %v; want accepted %t", value, mailErr, rcptErr, ok)
+		}
+	}
+	for value, ok := range map[string]bool{
+		"a": true, "net.example:ADV": true, "Z-1_2:3.4,b": true, strings.Repeat("a", 1000): true,
+		"": false, "1a": false, "!!": false, ".a": false, "a+b": false, "a,": false, "a,,b": false, "a b": false, "ü": false,
+		strings.Repeat("a", 1001): false,
+	} {
+		_, err := parseMailParameters([]smtpwire.Param{{Keyword: "SOLICIT", Value: value}}, mail)
+		if (err == nil) != ok {
+			t.Errorf("SOLICIT %.40q: %v, want accepted %t", value, err, ok)
+		}
 	}
 }

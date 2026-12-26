@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,6 +46,23 @@ func checkPackageSurface(t *testing.T, directory string) {
 	}
 }
 
+func notComparableField(structure *ast.StructType) bool {
+	for _, field := range structure.Fields.List {
+		if id, ok := field.Type.(*ast.Ident); ok && id.Name == "notComparable" && len(field.Names) == 1 && field.Names[0].Name == "_" {
+			return true
+		}
+	}
+	return false
+}
+
+func TestExportedStructsAreNotComparable(t *testing.T) {
+	for _, value := range []any{MailOptions{}, MailResult{}, SuccessReply{}, ConnInfo{}, ServerOptions{}, ErrorEvent{}} {
+		if reflect.TypeOf(value).Comparable() {
+			t.Errorf("%T is comparable", value)
+		}
+	}
+}
+
 func checkTypeDeclarations(t *testing.T, set *token.FileSet, filename string, declaration *ast.GenDecl, imports map[string]string) {
 	if declaration.Tok != token.TYPE {
 		return
@@ -69,6 +87,11 @@ func checkTypeDeclarations(t *testing.T, set *token.FileSet, filename string, de
 		}
 		if externallyConstructible(structure) && !hasGuard(structure) {
 			t.Errorf("%s: exported constructible struct %s lacks an unexported guard", position(set, filename, typeSpec.Pos()), typeSpec.Name.Name)
+		}
+		// A struct with a guard is one callers may hold by value. If it were
+		// comparable, a slice, map or function field could never be added.
+		if hasGuard(structure) && !notComparableField(structure) {
+			t.Errorf("%s: exported struct %s has no blank notComparable field", position(set, filename, typeSpec.Pos()), typeSpec.Name.Name)
 		}
 		for _, field := range structure.Fields.List {
 			if len(field.Names) == 0 || !field.Names[0].IsExported() {

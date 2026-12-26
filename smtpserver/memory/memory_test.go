@@ -83,20 +83,24 @@ func TestSinkServesSMTPAndLMTPTransactionsFromSMTPClient(t *testing.T) {
 
 func TestSessionReleasesTransactionStateForEveryResetReason(t *testing.T) {
 	sink := New(nil)
-	for reason := smtpserver.ResetExplicit; reason <= smtpserver.ResetSessionEnd; reason++ {
+	for _, reason := range []smtpserver.ResetReason{
+		smtpserver.ResetExplicit, smtpserver.ResetNewMail, smtpserver.ResetCompleted,
+		smtpserver.ResetFailed, smtpserver.ResetStartTLS, smtpserver.ResetSessionEnd,
+		"a reason added later",
+	} {
 		session, err := sink.Backend().NewSession(context.Background(), &smtpserver.ConnInfo{Mode: smtpserver.ModeSMTP}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := session.Mail(context.Background(), "sender@example.test", nil, nil); err != nil {
+		if _, err := session.Mail(context.Background(), "sender@example.test", nil, nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := session.Rcpt(context.Background(), "recipient@example.test", nil, nil); err != nil {
+		if _, err := session.Rcpt(context.Background(), "recipient@example.test", nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		session.Reset(context.Background(), reason, nil)
-		if err := session.Rcpt(context.Background(), "after-reset@example.test", nil, nil); err == nil {
-			t.Fatalf("ResetReason(%d) retained transaction state", reason)
+		if _, err := session.Rcpt(context.Background(), "after-reset@example.test", nil, nil); err == nil {
+			t.Fatalf("ResetReason(%q) retained transaction state", reason)
 		}
 		session.Close(context.Background(), nil)
 		session.Close(context.Background(), nil)
@@ -147,13 +151,13 @@ func driveTestTransaction(conn net.Conn, backend *smtpserver.Backend, mode smtps
 			_, err = writer.WriteString("250 memory.test\r\n")
 		case "MAIL":
 			path := testPath(command.Argument, "FROM:")
-			err = session.Mail(ctx, path, nil, nil)
+			_, err = session.Mail(ctx, path, nil, nil)
 			if err == nil {
 				_, err = writer.WriteString("250 OK\r\n")
 			}
 		case "RCPT":
 			path := testPath(command.Argument, "TO:")
-			err = session.Rcpt(ctx, path, nil, nil)
+			_, err = session.Rcpt(ctx, path, nil, nil)
 			if err == nil {
 				recipients = append(recipients, path)
 				_, err = writer.WriteString("250 OK\r\n")

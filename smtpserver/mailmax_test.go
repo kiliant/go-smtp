@@ -251,13 +251,13 @@ type mailmaxTestBackend struct {
 func (b *mailmaxTestBackend) backend() *Backend {
 	return &Backend{NewSession: func(context.Context, *ConnInfo, *NewSessionOptions) (*Session, error) {
 		return &Session{
-			Mail: func(context.Context, string, *smtp.MailOptions, *MailOptions) error {
+			Mail: func(context.Context, string, *smtp.MailOptions, *MailOptions) (*MailResult, error) {
 				b.mu.Lock()
 				defer b.mu.Unlock()
 				b.mailCalls++
-				return b.mailError
+				return nil, b.mailError
 			},
-			Rcpt: func(context.Context, string, *smtp.RcptOptions, *RcptOptions) error { return nil },
+			Rcpt: func(context.Context, string, *smtp.RcptOptions, *RcptOptions) (*RcptResult, error) { return nil, nil },
 			Data: func(_ context.Context, r io.Reader, _ *DataOptions) (smtp.DataResult, error) {
 				_, err := io.Copy(io.Discard, r)
 				return smtp.DataResult{{Command: "DATA", Code: 250, Text: "OK"}}, err

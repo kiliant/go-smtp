@@ -101,7 +101,7 @@ func TestConnectionSourceCapacityReleasedOnTeardownPaths(t *testing.T) {
 				newSession := backend.NewSession
 				backend.NewSession = func(ctx context.Context, info *ConnInfo, opts *NewSessionOptions) (*Session, error) {
 					session, err := newSession(ctx, info, opts)
-					session.Mail = func(context.Context, string, *smtp.MailOptions, *MailOptions) error {
+					session.Mail = func(context.Context, string, *smtp.MailOptions, *MailOptions) (*MailResult, error) {
 						panic("mail panic")
 					}
 					return session, err

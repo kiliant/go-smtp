@@ -2,14 +2,17 @@
 
 **Agent:** server-core + api-guardian · **Milestone:** M8 · **Depends on:** T23
 
-**Owns:** `smtpserver/{backend,session}.go`, the callback call sites in
-`smtpserver/cmd_*.go` and `smtpserver/ext_atrn.go`, `smtpserver/{memory,backendtest,examples}/**`,
+**Owns:** `smtpserver/{backend,session,result,lifecycle}.go`, the callback call
+sites in `smtpserver/cmd_*.go`, `smtpserver/ext_atrn.go` and
+`smtpserver/floor_extensions.go`, the value checks in
+`smtpserver/ext_params.go`, `smtpserver/{memory,backendtest,examples}/**`,
 the `[Unreleased]` section of `smtpserver/CHANGELOG.md`, and the matching
 paragraphs of `docs/SERVER-DESIGN.md` §2. Does not depend on M7 and may run in
 parallel with it.
 
-**Status: proposed.** This changes the backend contract in the approved
-`docs/SERVER-DESIGN.md`. It needs the human's approval before any code.
+**Status: approved by the human on 2026-12-26**, as revision 5 of
+`docs/SERVER-DESIGN.md`. The `NewServer(nil)` exception below is not part of
+that approval and is still open.
 
 `smtpserver` is v0.x so that the contract can still change (`API-STABILITY.md`,
 "Exception: `smtpserver` outside the v1 promise"). This task uses that freedom
@@ -49,12 +52,18 @@ ETRN   func(ctx context.Context, domain string, opts *ETRNOptions) (*ETRNResult,
   All results share one type for it.
 - The framework checks that reply before writing it: the code must be 2yz, and
   no line may contain CR, LF or NUL. A violation is a backend defect. It goes to
-  `ErrorLog`, and the peer gets the existing 451.
+  `ErrorLog`, and the peer gets the default success reply. (The first version of
+  this spec said 451. The backend has accepted the command by then, so a 451
+  would make the peer send again what is delivered anyway, and an LMTP backend
+  would return one result too many.)
 - A refusal stays an `*smtp.Error`. No result type carries one, except
   `AuthResult.Failure`, whose reason is documented.
 - `RcptOptions.SuccessLines` is removed; `RcptResult` replaces it.
 - `ResetReason` becomes string-backed, like `Mode`. A `uint8` prints as a bare
   number, and a reason a backend does not know cannot be reported usefully.
+- Every exported struct gets a blank `[0]func()` field, so that `==` does not
+  accept it. A comparable struct cannot gain a slice, map or function field
+  without a break. The review of `smtpdeliver` (T31) found this.
 
 `Reset`, `Close` and `CommitAuth` keep returning nothing. They report events and
 decide no reply; `docs/SERVER-DESIGN.md` §2 gives the reasons.

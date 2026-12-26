@@ -37,11 +37,11 @@ func main() {
 
 func newSession(context.Context, *smtpserver.ConnInfo, *smtpserver.NewSessionOptions) (*smtpserver.Session, error) {
 	return &smtpserver.Session{
-		Mail: func(context.Context, string, *smtp.MailOptions, *smtpserver.MailOptions) error {
-			return nil
+		Mail: func(context.Context, string, *smtp.MailOptions, *smtpserver.MailOptions) (*smtpserver.MailResult, error) {
+			return nil, nil
 		},
-		Rcpt: func(context.Context, string, *smtp.RcptOptions, *smtpserver.RcptOptions) error {
-			return nil
+		Rcpt: func(context.Context, string, *smtp.RcptOptions, *smtpserver.RcptOptions) (*smtpserver.RcptResult, error) {
+			return nil, nil
 		},
 		Data: func(_ context.Context, message io.Reader, _ *smtpserver.DataOptions) (smtp.DataResult, error) {
 			if _, err := io.Copy(io.Discard, message); err != nil {

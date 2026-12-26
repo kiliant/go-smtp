@@ -51,8 +51,8 @@ func TestValidateSessionReportsEveryMissingHandler(t *testing.T) {
 
 func TestValidateSessionAcceptsRequiredHandlers(t *testing.T) {
 	session := &Session{
-		Mail:  func(context.Context, string, *smtp.MailOptions, *MailOptions) error { return nil },
-		Rcpt:  func(context.Context, string, *smtp.RcptOptions, *RcptOptions) error { return nil },
+		Mail:  func(context.Context, string, *smtp.MailOptions, *MailOptions) (*MailResult, error) { return nil, nil },
+		Rcpt:  func(context.Context, string, *smtp.RcptOptions, *RcptOptions) (*RcptResult, error) { return nil, nil },
 		Data:  func(context.Context, io.Reader, *DataOptions) (smtp.DataResult, error) { return nil, nil },
 		Reset: func(context.Context, ResetReason, *ResetOptions) {},
 		Close: func(context.Context, *CloseOptions) {},

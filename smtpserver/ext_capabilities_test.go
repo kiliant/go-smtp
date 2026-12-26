@@ -149,12 +149,13 @@ func TestUnadvertisedKnownParametersReceive501(t *testing.T) {
 func TestCONNEGBackendAddsMultilineRcptSuccess(t *testing.T) {
 	session := extensionTestSession()
 	session.ParameterExtensions = []ParameterExtension{{Keyword: smtp.ExtConNeg}}
-	session.Rcpt = func(_ context.Context, _ string, params *smtp.RcptOptions, opts *RcptOptions) error {
+	session.Rcpt = func(_ context.Context, _ string, params *smtp.RcptOptions, _ *RcptOptions) (*RcptResult, error) {
 		if params == nil || params.Legacy == nil || !params.Legacy.ConNeg {
 			t.Fatal("backend did not receive CONNEG request")
 		}
-		opts.SuccessLines = []string{"CONNEG (color=Binary)", "CONNEG (paper-size=A4)"}
-		return nil
+		return &RcptResult{Reply: &SuccessReply{Code: 250, Lines: []string{
+			"Recipient OK", "CONNEG (color=Binary)", "CONNEG (paper-size=A4)",
+		}}}, nil
 	}
 	harness := newRawTestServer(t, ModeSMTP, backendForSession(session), nil)
 	harness.wantCommand("EHLO client.example", 250)
@@ -184,13 +185,13 @@ func TestFutureReleaseIsNeitherAdvertisedNorAcceptedInLMTP(t *testing.T) {
 func extensionTestSession() *Session {
 	var recipients []string
 	return &Session{
-		Mail: func(context.Context, string, *smtp.MailOptions, *MailOptions) error {
+		Mail: func(context.Context, string, *smtp.MailOptions, *MailOptions) (*MailResult, error) {
 			recipients = nil
-			return nil
+			return nil, nil
 		},
-		Rcpt: func(_ context.Context, recipient string, _ *smtp.RcptOptions, _ *RcptOptions) error {
+		Rcpt: func(_ context.Context, recipient string, _ *smtp.RcptOptions, _ *RcptOptions) (*RcptResult, error) {
 			recipients = append(recipients, recipient)
-			return nil
+			return nil, nil
 		},
 		Data: func(_ context.Context, reader io.Reader, _ *DataOptions) (smtp.DataResult, error) {
 			_, _ = io.Copy(io.Discard, reader)
