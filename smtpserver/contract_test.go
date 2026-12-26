@@ -6,6 +6,7 @@ import (
 	"crypto/pbkdf2"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -124,11 +125,44 @@ func TestForwardingAddressInUTF8(t *testing.T) {
 			}
 		}
 
+	}
+}
+
+// TestLookupInUTF8 covers RFC 6531 section 3.7.4.2 for refusals. The text of a
+// 553 is a list of possible addresses.
+func TestLookupInUTF8(t *testing.T) {
+	const address = "<\u00fcser@example.net>"
+	const hidden = "550 5.6.8 Showing the mailbox name requires SMTPUTF8"
+	for code, without := range map[int]string{551: hidden, 553: hidden, 450: "450 <?ser@example.net>"} {
+		session := extensionTestSession()
+		refusal := &smtp.Error{Code: code, Text: address}
 		session.Verify = func(context.Context, string, *VerifyOptions) (*VerifyResult, error) { return nil, refusal }
-		server = newRawTestServer(t, ModeSMTP, backendForSession(session), nil)
+		session.Expand = func(context.Context, string, *ExpandOptions) (*ExpandResult, error) { return nil, refusal }
+		server := newRawTestServer(t, ModeSMTP, backendForSession(session), nil)
 		server.wantCommand("EHLO client.example", 250)
-		server.wantCommand("VRFY user SMTPUTF8", 551)
-		server.wantCommand("VRFY user", 550)
+		for _, command := range []string{"VRFY user", "EXPN user"} {
+			with := fmt.Sprintf("%d %s", code, address)
+			if got := server.replyLines(command + " SMTPUTF8"); len(got) != 1 || got[0] != with {
+				t.Errorf("%s SMTPUTF8: %q, want %q", command, got, with)
+			}
+			if got := server.replyLines(command); len(got) != 1 || got[0] != without {
+				t.Errorf("%s: %q, want %q", command, got, without)
+			}
+		}
+	}
+}
+
+// TestETRNKeepsItsCode: 251 after ETRN means that nothing waits, and 250 that
+// queuing has started (RFC 1985 section 5.1), so one must not become the other.
+func TestETRNKeepsItsCode(t *testing.T) {
+	session := extensionTestSession()
+	session.ETRN = func(context.Context, string, *ETRNOptions) (*ETRNResult, error) {
+		return &ETRNResult{Reply: &SuccessReply{Code: 251, Lines: []string{"nothing for \u00fc.example"}}}, nil
+	}
+	server := newRawTestServer(t, ModeSMTP, backendForSession(session), nil)
+	server.wantCommand("EHLO client.example", 250)
+	if got := server.replyLines("ETRN node.example"); len(got) != 1 || got[0] != "251 nothing for ?.example" {
+		t.Errorf("ETRN: %q", got)
 	}
 }
 

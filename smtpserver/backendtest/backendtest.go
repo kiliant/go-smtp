@@ -11,6 +11,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 
 	smtp "github.com/kiliant/go-smtp"
 	"github.com/kiliant/go-smtp/internal/smtpwire"
@@ -253,8 +255,8 @@ func inspectReply(handler string, reply *smtpserver.SuccessReply) []string {
 		return []string{fmt.Sprintf("backendtest: Session.%s success reply has no line", handler)}
 	}
 	for i, line := range reply.Lines {
-		if strings.IndexFunc(line, func(r rune) bool { return r < 0x20 && r != '\t' || r == 0x7f }) >= 0 {
-			return []string{fmt.Sprintf("backendtest: Session.%s success reply cannot be sent: control character in line %d", handler, i+1)}
+		if strings.IndexFunc(line, func(r rune) bool { return unicode.IsControl(r) && r != '\t' || r == utf8.RuneError }) >= 0 {
+			return []string{fmt.Sprintf("backendtest: Session.%s success reply cannot be sent: control character or broken UTF-8 in line %d", handler, i+1)}
 		}
 	}
 	var enhanced *smtpwire.EnhancedCode
