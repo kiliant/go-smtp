@@ -100,7 +100,7 @@ func TestConnectionRegistryEnforcesIndependentBounds(t *testing.T) {
 		second := registerTestConnection(t, registry, source)
 		server, client := net.Pipe()
 		t.Cleanup(func() { _ = server.Close(); _ = client.Close() })
-		if registry.register(server, func() {}, source) {
+		if registry.register(server, func() {}, func() {}, source) {
 			t.Fatal("third connection from one source exceeded its cap")
 		}
 		third := registerTestConnection(t, registry, other)
@@ -115,7 +115,7 @@ func TestConnectionRegistryEnforcesIndependentBounds(t *testing.T) {
 		second := registerTestConnection(t, registry, connectionSource{kind: connectionSourceAddr, value: "second"})
 		server, client := net.Pipe()
 		t.Cleanup(func() { _ = server.Close(); _ = client.Close() })
-		if registry.register(server, func() {}, connectionSource{kind: connectionSourceAddr, value: "third"}) {
+		if registry.register(server, func() {}, func() {}, connectionSource{kind: connectionSourceAddr, value: "third"}) {
 			t.Fatal("third connection exceeded the global cap")
 		}
 		registry.unregister(first)
@@ -177,7 +177,7 @@ func TestConnectionRegistryConcurrentBounds(t *testing.T) {
 				wait.Add(1)
 				go func(index int) {
 					defer wait.Done()
-					if registry.register(servers[index], func() {}, test.sourceFor(index)) {
+					if registry.register(servers[index], func() {}, func() {}, test.sourceFor(index)) {
 						accepted <- servers[index]
 					}
 				}(index)
@@ -349,7 +349,7 @@ func registerTestConnection(t *testing.T, registry *connectionRegistry, source c
 		_ = server.Close()
 		_ = client.Close()
 	})
-	if !registry.register(server, func() {}, source) {
+	if !registry.register(server, func() {}, func() {}, source) {
 		t.Fatal("connection registration refused")
 	}
 	return server

@@ -167,7 +167,7 @@ func TestConnectionSourceCapacityReleasedOnTeardownPaths(t *testing.T) {
 			conn := &remoteAddrConn{Conn: raw, remote: remote}
 			source := connectionSourceForAddr(conn.RemoteAddr())
 			ctx, cancel := context.WithCancel(context.Background())
-			if !server.connections.register(conn, cancel, source) {
+			if !server.connections.register(conn, cancel, cancel, source) {
 				t.Fatal("initial registration refused")
 			}
 			done := make(chan any, 1)
@@ -175,7 +175,7 @@ func TestConnectionSourceCapacityReleasedOnTeardownPaths(t *testing.T) {
 				var recovered any
 				func() {
 					defer func() { recovered = recover() }()
-					server.serveConnection(ctx, cancel, conn)
+					server.serveConnection(ctx, ctx, cancel, conn)
 				}()
 				done <- recovered
 			}()
@@ -200,7 +200,7 @@ func TestConnectionSourceCapacityReleasedOnTeardownPaths(t *testing.T) {
 			}
 
 			readmitServer, readmitClient := net.Pipe()
-			if !server.connections.register(readmitServer, func() {}, source) {
+			if !server.connections.register(readmitServer, func() {}, func() {}, source) {
 				t.Fatal("source was not readmitted after teardown")
 			}
 			server.connections.unregister(readmitServer)

@@ -5,7 +5,7 @@
 **Owns:** `smtpserver/{backend,session,result,lifecycle}.go`, the callback call
 sites in `smtpserver/cmd_*.go`, `smtpserver/ext_atrn.go` and
 `smtpserver/floor_extensions.go`, the value checks in
-`smtpserver/ext_params.go`, `smtpserver/{loop,config,server,ext_capabilities}.go`
+`smtpserver/ext_params.go`, `smtpserver/{loop,config,server,connections,ext_capabilities}.go`
 for the points under "Added by the review",
 `smtpserver/{memory,backendtest,examples}/**`,
 the `[Unreleased]` section of `smtpserver/CHANGELOG.md`, and the matching
@@ -85,11 +85,12 @@ that options go in structs.
 ## Added by the review
 
 api-guardian's review of the complete surface (2026-12-26) required more that
-cannot be changed after v1. `docs/SERVER-DESIGN.md`, revision 5, points 7 to 12,
+cannot be changed after v1. `docs/SERVER-DESIGN.md`, revision 5, points 7 to 13,
 describes it: `Data` returns a struct, refusals are always answered, 421 closes
 the connection, `Session` is read once, `VRFY` and `EXPN` split off `SMTPUTF8`,
-and unknown `AUTH` mechanisms are refused. Two fixes came with it: idle
-connections get 421 on shutdown, and `ETRN` is advertised.
+unknown `AUTH` mechanisms are refused, and `Shutdown` lets running commands
+finish. Two fixes came with it: idle connections get 421 on shutdown, and `ETRN`
+is advertised.
 
 ## Before the freeze, ask again
 

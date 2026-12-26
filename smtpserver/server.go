@@ -320,10 +320,16 @@ func NewServer(opts *ServerOptions) (*Server, error) {
 	}, nil
 }
 
-// Shutdown stops accepting new RFC 5321 SMTP or RFC 2033 LMTP connections,
-// cancels active handler contexts, and waits for connections to leave at a
-// protocol-legal point. When ctx expires, it force-closes remaining transports
-// and returns ctx.Err().
+// Shutdown stops accepting new RFC 5321 SMTP or RFC 2033 LMTP connections and
+// ends the existing ones with 421. A connection that is between two commands
+// ends at once, even inside a transaction. A command that is running may finish
+// first, and with it the message that DATA or BDAT is transferring.
+//
+// When ctx expires, Shutdown cancels the contexts of the remaining handlers,
+// closes their connections and returns ctx.Err(). It does not wait for these
+// handlers or their Session.Close. Use a ctx with a deadline: a peer that stops
+// sending in the middle of a message holds Shutdown until then or until the
+// timeout of the command.
 func (s *Server) Shutdown(ctx context.Context, opts *ShutdownOptions) error {
 	if ctx == nil {
 		panic("smtpserver: nil context")
