@@ -160,6 +160,17 @@ exist. Fuzz (long) and the delivery interop suite are green on the release tree.
 The package ships in a root **minor** release (`v1.2.0` at the earliest), and is
 therefore stable from its first tag.
 
+## M8 — A stable server (T32–T34)
+
+`smtpserver` leaves v0.x. T32 makes the breaking contract changes that would be
+impossible after v1, T33 tests the contract with two backends that are not
+`memory`, and T34 releases v0.2.0 and then v1.0.0. T32 does not depend on M7;
+T33 needs the root release that ends it.
+
+**Exit:** every callback that decides a reply returns a result struct; two
+backends besides `memory` pass `backendtest` and interop; `apidiff` guards the
+nested module; `smtpserver/v1.0.0` is tagged with the human's approval.
+
 ## Sequencing
 
 ```
