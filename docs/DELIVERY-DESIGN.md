@@ -50,7 +50,7 @@ only the standard library.
 Unlike `smtpserver`, this package is not a nested v0 module. The design-first
 gate exists precisely because a package first released from the root v1 module
 is stable immediately. Its first release is therefore a root-module minor
-release, expected to be `v1.1.0`, and the complete exported surface receives an
+release, `v1.2.0` together with `ErrFinalStatusUnknown` (§11, D00), and the complete exported surface receives an
 `api-guardian` review before that tag.
 
 The dependency direction is:

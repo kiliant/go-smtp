@@ -115,7 +115,8 @@ github.com/kiliant/go-smtp            package smtp        core types, errors (no
         ├── internal/smtpsasl         SASL mechanisms
         ├── internal/saslprep         SASLprep (RFC 4013) credential preparation
         ├── internal/unicodenorm      NFC/NFKC normalisation, generated tables
-        └── smtpclient                package smtpclient  the client
+        ├── smtpclient                package smtpclient  the client
+        └── smtpdeliver               package smtpdeliver one delivery attempt: MX, MTA-STS, DANE
 ```
 
 Dependencies point downward only. `package smtp` must not import `smtpclient`,
