@@ -24,10 +24,14 @@ import (
 	"testing"
 	"time"
 
+	smtp "github.com/kiliant/go-smtp"
 	"github.com/kiliant/go-smtp/interop/harness"
+	_ "github.com/kiliant/go-smtp/interop/servers/exim"
 	"github.com/kiliant/go-smtp/interop/servers/gosmtp"
 	_ "github.com/kiliant/go-smtp/interop/servers/postfix"
 	"github.com/kiliant/go-smtp/smtpdeliver"
+	"github.com/kiliant/go-smtp/smtpserver"
+	"github.com/kiliant/go-smtp/smtpserver/memory"
 )
 
 const (
@@ -105,14 +109,23 @@ func message(subject string) smtpdeliver.MessageSource {
 
 func deliver(t *testing.T, ctx context.Context, opts *smtpdeliver.Options, subject string) smtpdeliver.DestinationResult {
 	t.Helper()
+	return deliverTo(t, ctx, opts, subject, sender, recipient)
+}
+
+func deliverTo(t *testing.T, ctx context.Context, opts *smtpdeliver.Options, subject, from string, rcpts ...string) smtpdeliver.DestinationResult {
+	t.Helper()
 	d, err := smtpdeliver.New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
+	dest := smtpdeliver.Destination{Domain: "example.test"}
+	for _, r := range rcpts {
+		dest.Recipients = append(dest.Recipients, smtpdeliver.Recipient{Address: r})
+	}
 	res, err := d.Deliver(ctx, &smtpdeliver.Request{
-		EnvelopeFrom: sender,
+		EnvelopeFrom: from,
 		Message:      message(subject),
-		Destinations: []smtpdeliver.Destination{{Domain: "example.test", Recipients: []smtpdeliver.Recipient{{Address: recipient}}}},
+		Destinations: []smtpdeliver.Destination{dest},
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -170,28 +183,35 @@ func TestFailoverWithoutDuplicates(t *testing.T) {
 	}
 }
 
-// postfix starts the Postfix profile. Without podman the test skips: the
-// environment, not the code under test, is missing.
+// postfix starts the Postfix profile.
 func postfix(t *testing.T, ctx context.Context) (addr string, sink harness.Sink) {
+	t.Helper()
+	return startProfile(t, ctx, "postfix")
+}
+
+// startProfile starts a registered server profile and asserts its claimed
+// extensions. Without podman the test skips: the environment, not the code
+// under test, is missing.
+func startProfile(t *testing.T, ctx context.Context, name string) (addr string, sink harness.Sink) {
 	t.Helper()
 	if _, err := exec.LookPath("podman"); err != nil {
 		t.Skip("podman not available")
 	}
-	p, ok := harness.Lookup("postfix")
+	p, ok := harness.Lookup(name)
 	if !ok {
-		t.Fatal("postfix profile not registered")
+		t.Fatalf("%s profile not registered", name)
 	}
 	h, err := harness.StartProfile(ctx, p)
 	if err != nil {
-		t.Fatalf("starting postfix: %v", err)
+		t.Fatalf("starting %s: %v", name, err)
 	}
 	t.Cleanup(func() { _ = h.Stop(context.Background()) })
 	if res := harness.AssertProfile(ctx, harness.LoadConfig(), h, p); res.Outcome != harness.OutcomeOK {
-		t.Fatalf("postfix profile: %v", res)
+		t.Fatalf("%s profile: %v", name, res)
 	}
 	addr, ok = h.HostAddr(25)
 	if !ok {
-		t.Fatal("postfix: no SMTP host port")
+		t.Fatalf("%s: no SMTP host port", name)
 	}
 	sink, err = h.NewSink(ctx)
 	if err != nil {
@@ -199,6 +219,153 @@ func postfix(t *testing.T, ctx context.Context) (addr string, sink harness.Sink)
 	}
 	_ = sink.Reset(ctx, recipient)
 	return addr, sink
+}
+
+// requireCopies waits for want copies of subject and then watches a little
+// longer, so that a late duplicate is seen too.
+func requireCopies(t *testing.T, ctx context.Context, server string, sink harness.Sink, subject string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for countSubject(t, ctx, sink, subject) < want && time.Now().Before(deadline) {
+		time.Sleep(200 * time.Millisecond)
+	}
+	time.Sleep(2 * time.Second)
+	if n := countSubject(t, ctx, sink, subject); n != want {
+		t.Errorf("%s holds %d copies of %q, want %d", server, n, subject, want)
+	}
+}
+
+// startDeferring starts an in-process go-smtp server that answers 451 to
+// deferred and accepts every other recipient.
+func startDeferring(t *testing.T, ctx context.Context, deferred string) (addr string, stored func() []memory.Message) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := memory.New(nil)
+	base := store.Backend()
+	srv, err := smtpserver.NewServer(&smtpserver.ServerOptions{
+		Listener:         ln,
+		GreetingIdentity: "deferring.example.test",
+		CommandTimeout:   10 * time.Second,
+		DataTimeout:      30 * time.Second,
+		Backend: &smtpserver.Backend{NewSession: func(ctx context.Context, conn *smtpserver.ConnInfo, opts *smtpserver.NewSessionOptions) (*smtpserver.Session, error) {
+			session, err := base.NewSession(ctx, conn, opts)
+			if err != nil {
+				return nil, err
+			}
+			accept := session.Rcpt
+			session.Rcpt = func(ctx context.Context, path string, params *smtp.RcptOptions, opts *smtpserver.RcptOptions) error {
+				if path == deferred {
+					return &smtp.Error{Code: 451, Text: "try again later"}
+				}
+				return accept(ctx, path, params, opts)
+			}
+			return session, nil
+		}},
+	})
+	if err != nil {
+		_ = ln.Close()
+		t.Fatal(err)
+	}
+	serveCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = srv.Serve(serveCtx, nil)
+	}()
+	t.Cleanup(func() {
+		stopCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		_ = srv.Shutdown(stopCtx, nil)
+		cancel()
+		<-done
+	})
+	return ln.Addr().String(), store.Messages
+}
+
+// TestTwoRealServers delivers through two independent MTAs and reads both
+// stores back. The property under test is DELIVERY-DESIGN.md §7: every
+// recipient gets exactly one copy, whichever MX took it.
+//
+// Exim verifies the sender and routes only the local part "interop", so these
+// scenarios send from that mailbox.
+func TestTwoRealServers(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	t.Cleanup(cancel) // not defer: the subtests outlive this function
+	eximAddr, eximSink := startProfile(t, ctx, "exim")
+	// Exim files both spellings in one mailbox and records which it was given.
+	const other = "INTEROP@example.test"
+	options := func(w *world) *smtpdeliver.Options {
+		return &smtpdeliver.Options{Resolver: w.resolver(), Dial: w.dial, DANE: &smtpdeliver.DANEOptions{}, DisableLoopElimination: true}
+	}
+
+	t.Run("policy failure at Postfix, delivery to Exim", func(t *testing.T) {
+		t.Parallel()
+		postfixAddr, postfixSink := postfix(t, ctx)
+		const subject = "failover postfix exim"
+		w := newWorld(smtpdeliver.DNSSECSecure)
+		w.host(10, "mx1.example.test", "192.0.2.30", postfixAddr)
+		w.host(20, "mx2.example.test", "192.0.2.31", eximAddr)
+		w.tlsa["_25._tcp.mx1.example.test"] = []smtpdeliver.TLSA{{Usage: 3, Selector: 1, MatchingType: 1, Association: make([]byte, 32)}}
+		dr := deliverTo(t, ctx, options(w), subject, recipient, recipient)
+		if out := dr.Recipients[0]; out.Disposition != smtpdeliver.DispositionDelivered || out.Attempt != 1 || len(dr.Attempts) != 2 {
+			t.Fatalf("outcome = %+v, attempts = %+v", out, dr.Attempts)
+		}
+		requireCopies(t, ctx, "exim", eximSink, subject, 1)
+		requireCopies(t, ctx, "postfix", postfixSink, subject, 0)
+	})
+
+	t.Run("mixed RCPT outcomes at Exim", func(t *testing.T) {
+		t.Parallel()
+		const subject = "mixed rcpt exim"
+		w := newWorld(smtpdeliver.DNSSECInsecure)
+		w.host(10, "mx1.example.test", "192.0.2.32", eximAddr)
+		dr := deliverTo(t, ctx, options(w), subject, recipient, "a%b@example.test", recipient)
+		refused, accepted := dr.Recipients[0], dr.Recipients[1]
+		if refused.Disposition != smtpdeliver.DispositionPermanent || refused.Reply == nil || refused.Reply.Code != 550 || refused.Reply.Command != "RCPT" {
+			t.Errorf("a%%b = %+v, want Exim's 550 to RCPT", refused)
+		}
+		if accepted.Disposition != smtpdeliver.DispositionDelivered {
+			t.Errorf("interop = %+v, want delivered", accepted)
+		}
+		requireCopies(t, ctx, "exim", eximSink, subject, 1)
+	})
+
+	t.Run("recipient deferred by go-smtp goes to Exim alone", func(t *testing.T) {
+		t.Parallel()
+		const subject = "split go-smtp exim"
+		firstAddr, stored := startDeferring(t, ctx, recipient)
+		w := newWorld(smtpdeliver.DNSSECInsecure)
+		w.host(10, "mx1.example.test", "192.0.2.33", firstAddr)
+		w.host(20, "mx2.example.test", "192.0.2.34", eximAddr)
+		dr := deliverTo(t, ctx, options(w), subject, recipient, recipient, other)
+		for i, attempt := range []int{1, 0} {
+			if out := dr.Recipients[i]; out.Disposition != smtpdeliver.DispositionDelivered || out.Attempt != attempt {
+				t.Errorf("%s = %+v, want delivered by attempt %d", out.Address, out, attempt)
+			}
+		}
+		requireCopies(t, ctx, "exim", eximSink, subject, 1)
+		got := stored()
+		if len(got) != 1 || len(got[0].Recipients) != 1 || got[0].Recipients[0] != other {
+			t.Fatalf("go-smtp holds %+v, want one message for %s only", got, other)
+		}
+		// Exim must not have been offered the recipient go-smtp accepted.
+		msgs, err := eximSink.Fetch(ctx, recipient)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range msgs {
+			if raw := string(m.Raw); strings.Contains(raw, "Subject: "+subject) {
+				head, _, _ := strings.Cut(strings.ReplaceAll(raw, "\r\n", "\n"), "\n\n")
+				if !strings.Contains(head, recipient) || strings.Contains(head, other) {
+					t.Errorf("exim's copy is not for %s alone:\n%s", recipient, head)
+				}
+			}
+		}
+	})
 }
 
 // probeCertificate performs STARTTLS by hand and returns the server's leaf.
@@ -247,6 +414,7 @@ func tlsaEE(c *x509.Certificate) smtpdeliver.TLSA {
 // DANE-EE(3) record computed from it, and refuses delivery when the record
 // does not match (RFC 7672 §3.1.1, §3.2).
 func TestDANEEEAgainstPostfix(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	addr, sink := postfix(t, ctx)
@@ -271,23 +439,13 @@ func TestDANEEEAgainstPostfix(t *testing.T) {
 				if out.Disposition != smtpdeliver.DispositionDelivered {
 					t.Fatalf("outcome = %+v, attempts = %+v", out, dr.Attempts)
 				}
-				waitCtx, waitCancel := context.WithTimeout(ctx, 30*time.Second)
-				defer waitCancel()
-				if _, err := harness.WaitForMessage(waitCtx, sink, recipient); err != nil {
-					t.Fatal(err)
-				}
-				if n := countSubject(t, ctx, sink, subject); n != 1 {
-					t.Errorf("postfix received %d copies, want 1", n)
-				}
+				requireCopies(t, ctx, "postfix", sink, subject, 1)
 				return
 			}
 			if out.Disposition != smtpdeliver.DispositionTemporary {
 				t.Fatalf("outcome = %+v, want temporary: a failed DANE match must block delivery", out)
 			}
-			time.Sleep(2 * time.Second)
-			if n := countSubject(t, ctx, sink, subject); n != 0 {
-				t.Errorf("postfix received %d copies despite a failed DANE match", n)
-			}
+			requireCopies(t, ctx, "postfix", sink, subject, 0)
 		})
 	}
 }
@@ -296,6 +454,7 @@ func TestDANEEEAgainstPostfix(t *testing.T) {
 // does or does not match the MX host, against Postfix's real certificate
 // trusted as a root (RFC 8461 §4).
 func TestMTASTSEnforceAgainstPostfix(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	addr, sink := postfix(t, ctx)
@@ -315,18 +474,19 @@ func TestMTASTSEnforceAgainstPostfix(t *testing.T) {
 	roots.AddCert(leaf)
 
 	for _, tc := range []struct {
-		name, pattern string
-		delivered     bool
+		name, mx, pattern string
+		delivered         bool
 	}{
-		{"matching policy", mxName, true},
-		{"policy for another MX", "other.invalid", false},
+		{"matching policy", mxName, mxName, true},
+		{"policy for another MX", mxName, "other.invalid", false},
+		{"certificate for another MX", "mx.example.test", "mx.example.test", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			subject := "mta-sts " + tc.name
 			policy := "version: STSv1\nmode: enforce\nmx: " + tc.pattern + "\nmax_age: 86400\n"
 			client := policyClient(t, policy)
 			w := newWorld(smtpdeliver.DNSSECInsecure)
-			w.host(10, mxName, "192.0.2.20", addr)
+			w.host(10, tc.mx, "192.0.2.20", addr)
 			w.txt["_mta-sts.example.test"] = []string{"v=STSv1; id=interop1"}
 			dr := deliver(t, ctx, &smtpdeliver.Options{
 				Resolver:               w.resolver(),
@@ -343,13 +503,11 @@ func TestMTASTSEnforceAgainstPostfix(t *testing.T) {
 			if !tc.delivered && out.Disposition != smtpdeliver.DispositionTemporary {
 				t.Errorf("enforce failure = %s, want temporary (RFC 8461 §5)", out.Disposition)
 			}
+			want := 0
 			if tc.delivered {
-				waitCtx, waitCancel := context.WithTimeout(ctx, 30*time.Second)
-				defer waitCancel()
-				if _, err := harness.WaitForMessage(waitCtx, sink, recipient); err != nil {
-					t.Fatal(err)
-				}
+				want = 1
 			}
+			requireCopies(t, ctx, "postfix", sink, subject, want)
 		})
 	}
 }
