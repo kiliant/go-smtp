@@ -256,9 +256,9 @@ func startDeferring(t *testing.T, ctx context.Context, deferred string) (addr st
 				return nil, err
 			}
 			accept := session.Rcpt
-			session.Rcpt = func(ctx context.Context, path string, params *smtp.RcptOptions, opts *smtpserver.RcptOptions) error {
+			session.Rcpt = func(ctx context.Context, path string, params *smtp.RcptOptions, opts *smtpserver.RcptOptions) (*smtpserver.RcptResult, error) {
 				if path == deferred {
-					return &smtp.Error{Code: 451, Text: "try again later"}
+					return nil, &smtp.Error{Code: 451, Text: "try again later"}
 				}
 				return accept(ctx, path, params, opts)
 			}
