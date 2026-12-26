@@ -203,7 +203,7 @@ func (s *commandSession) authFailure(result *AuthResult) (commandAction, error) 
 	reply := wireReply{code: 535, enhanced: smtp.EnhancedCode{Class: 5, Subject: 7, Detail: 8}, text: "Authentication credentials invalid"}
 	if result != nil && result.Failure != nil && result.Failure.Err != nil {
 		var cause error
-		if reply, cause = errorReply(result.Failure.Err, 535, reply.text); cause != nil {
+		if reply, cause = errorReply("AUTH", result.Failure.Err, 535, reply.text, false); cause != nil {
 			s.server.reportError(fmt.Errorf("smtpserver: AUTH backend: %w", cause), s.info)
 		}
 	}

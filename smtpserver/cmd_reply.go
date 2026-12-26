@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kiliant/go-smtp"
 	"github.com/kiliant/go-smtp/internal/smtpwire"
@@ -69,11 +70,10 @@ func backendWireReply(code int, enhanced smtp.EnhancedCode, text string, fallbac
 	return reply, defect
 }
 
-// replyLines splits text into lines that can be sent. A server must not put
-// anything but printable US-ASCII, space and tab into a reply (RFC 5321 section
-// 4.2, RFC 6531 section 3.7.4.2). smtpclient removes the enhanced status from
-// the first line only, so it is removed from the others here: the encoder puts
-// it in front of every line.
+// replyLines splits text into lines without control characters or broken UTF-8.
+// restrictUTF8 decides about the rest. smtpclient removes the enhanced status
+// from the first line only, so it is removed from the others here: the encoder
+// puts it in front of every line.
 func replyLines(text string, enhanced smtp.EnhancedCode) []string {
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	for i, line := range lines {
@@ -81,21 +81,59 @@ func replyLines(text string, enhanced smtp.EnhancedCode) []string {
 			line = strings.TrimPrefix(line, prefix+" ")
 		}
 		lines[i] = strings.Map(func(r rune) rune {
-			if printableReplyRune(r) {
-				return r
+			if !printableReplyRune(r) {
+				return '?'
 			}
-			return '?'
+			return r
 		}, line)
 	}
 	return lines
 }
 
-func printableReplyRune(r rune) bool { return r == '\t' || r >= 0x20 && r <= 0x7e }
+// printableReplyRune accepts the characters of an RFC 5321 section 4.2 reply and
+// those that RFC 6531 adds.
+func printableReplyRune(r rune) bool {
+	return r == '\t' || r >= 0x20 && r <= 0x7e || r >= 0xa0 && r != utf8.RuneError
+}
+
+// restrictUTF8 applies RFC 6531 section 3.7.4. A reply may contain UTF-8 only in
+// a mailbox name, and only when the client asked for it: after VRFY and EXPN, and
+// with codes 251 and 551. Where the client did not ask, the reply must not show
+// the mailbox, because an altered address could be a valid wrong one. In any
+// other text the characters are replaced.
+func restrictUTF8(command string, reply wireReply, requested bool) wireReply {
+	if !hasNonASCII(strings.Join(reply.lines, "")) {
+		return reply
+	}
+	lookup := command == "VRFY" || command == "EXPN"
+	forward := reply.code == 251 || reply.code == 551
+	switch {
+	case requested && (lookup || forward):
+	case lookup && reply.code/100 == 2:
+		return wireReply{code: 252, enhanced: smtp.EnhancedCode{Class: 2, Subject: 6, Detail: 8}, text: "Showing the mailbox name requires SMTPUTF8"}
+	case reply.code == 551:
+		return wireReply{code: 550, enhanced: smtp.EnhancedCode{Class: 5, Subject: 6, Detail: 8}, text: "User not local; showing the address requires SMTPUTF8"}
+	case reply.code == 251:
+		return wireReply{code: 250, enhanced: smtp.EnhancedCode{Class: 2, Subject: 1, Detail: 5}, text: "Recipient OK"}
+	default:
+		lines := make([]string, len(reply.lines))
+		for i, line := range reply.lines {
+			lines[i] = strings.Map(func(r rune) rune {
+				if r > 0x7e {
+					return '?'
+				}
+				return r
+			}, line)
+		}
+		reply.lines = lines
+	}
+	return reply
+}
 
 // errorReply returns the refusal for err: the reply err carries, or the
 // fallback. The second value is what the operator should know and the peer does
 // not learn.
-func errorReply(err error, fallbackCode int, fallbackText string) (wireReply, error) {
+func errorReply(command string, err error, fallbackCode int, fallbackText string, utf8Requested bool) (wireReply, error) {
 	fallback := wireReply{code: fallbackCode, enhanced: genericEnhanced(fallbackCode), text: fallbackText}
 	var protocol *smtp.Error
 	if !errors.As(err, &protocol) {
@@ -105,7 +143,7 @@ func errorReply(err error, fallbackCode int, fallbackText string) (wireReply, er
 		return fallback, fmt.Errorf("%w: code %d in an error", errBackendReplyContract, protocol.Code)
 	}
 	reply, defect := backendWireReply(protocol.Code, protocol.Enhanced, protocol.Text, fallback)
-	return reply, errors.Join(defect, protocol.Err)
+	return restrictUTF8(command, reply, utf8Requested), errors.Join(defect, protocol.Err)
 }
 
 func genericEnhanced(code int) smtp.EnhancedCode {
@@ -153,6 +191,7 @@ func (s *commandSession) writeResult(result smtp.RecipientResult) (code int, err
 		fallback.text = "OK"
 	}
 	reply, defect := backendWireReply(result.Code, result.Enhanced, result.Text, fallback)
+	reply = restrictUTF8("DATA", reply, s.smtpUTF8)
 	s.server.reportError(defect, s.info)
 	return reply.code, s.writeReply(reply)
 }

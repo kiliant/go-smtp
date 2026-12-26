@@ -208,7 +208,7 @@ func (s *Server) serveConnection(ctx context.Context, cancel context.CancelFunc,
 const farewellTimeout = 5 * time.Second
 
 func (s *Server) writeGreetingError(conn net.Conn, err error, info *ConnInfo) {
-	reply, cause := errorReply(err, 421, "Service not available")
+	reply, cause := errorReply("greeting", err, 421, "Service not available", false)
 	if cause != nil {
 		s.reportError(fmt.Errorf("smtpserver: new session: %w", cause), info)
 	}

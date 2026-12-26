@@ -83,6 +83,55 @@ func TestVerifyAndExpandWithSMTPUTF8(t *testing.T) {
 	}
 }
 
+// TestForwardingAddressInUTF8 covers RFC 6531 section 3.7.4.1: codes 251 and 551
+// may show a UTF-8 address after MAIL with SMTPUTF8, and must not otherwise. An
+// address with replaced characters would be a valid wrong one.
+func TestForwardingAddressInUTF8(t *testing.T) {
+	const address = "<\u00fcser@example.net>"
+	refusal := &smtp.Error{Code: 551, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 1, Detail: 6}, Text: "User not local; please try " + address}
+	forward := &SuccessReply{Code: 251, Enhanced: smtp.EnhancedCode{Class: 2, Subject: 1, Detail: 5}, Lines: []string{"will forward to " + address}}
+	other := &smtp.Error{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 1, Detail: 1}, Text: "unbekannt: " + address}
+	for name, test := range map[string]struct {
+		err     error
+		reply   *SuccessReply
+		with    string // the reply when the client asked for UTF-8
+		without string
+	}{
+		"551": {refusal, nil, "551 5.1.6 User not local; please try " + address, "550 5.6.8 User not local; showing the address requires SMTPUTF8"},
+		"251": {nil, forward, "251 2.1.5 will forward to " + address, "250 2.1.5 Recipient OK"},
+		"550": {other, nil, "550 5.1.1 unbekannt: <?ser@example.net>", "550 5.1.1 unbekannt: <?ser@example.net>"},
+		"250": {nil, &SuccessReply{Code: 250, Lines: []string{"\u00fc"}}, "250 ?", "250 ?"},
+	} {
+		session := extensionTestSession()
+		session.Rcpt = func(context.Context, string, *smtp.RcptOptions, *RcptOptions) (*RcptResult, error) {
+			return &RcptResult{Reply: test.reply}, test.err
+		}
+		session.Data = func(_ context.Context, r io.Reader, _ *DataOptions) (*DataResult, error) {
+			_, err := io.Copy(io.Discard, r)
+			return &DataResult{Recipients: smtp.DataResult{{Code: 551, Enhanced: refusal.Enhanced, Text: refusal.Text}}}, err
+		}
+		server := newRawTestServer(t, ModeSMTP, backendForSession(session), nil)
+		server.wantCommand("EHLO client.example", 250)
+		for parameter, want := range map[string]string{" SMTPUTF8": test.with, "": test.without} {
+			server.wantCommand("MAIL FROM:<sender@example.test>"+parameter, 250)
+			if got := server.replyLines("RCPT TO:<recipient@example.test>"); len(got) != 1 || got[0] != want {
+				t.Errorf("%s after MAIL%s: %q, want %q", name, parameter, got, want)
+			}
+			if name == "251" {
+				server.wantCommand("DATA", 354)
+				want := map[string]int{" SMTPUTF8": 551, "": 550}[parameter]
+				server.wantCommand("text\r\n.", want)
+			}
+		}
+
+		session.Verify = func(context.Context, string, *VerifyOptions) (*VerifyResult, error) { return nil, refusal }
+		server = newRawTestServer(t, ModeSMTP, backendForSession(session), nil)
+		server.wantCommand("EHLO client.example", 250)
+		server.wantCommand("VRFY user SMTPUTF8", 551)
+		server.wantCommand("VRFY user", 550)
+	}
+}
+
 // TestSessionIsReadOnce changes every kind of field after NewSession returned.
 func TestSessionIsReadOnce(t *testing.T) {
 	for _, limits := range []*smtp.Limits{nil, {RcptMax: 100}} {

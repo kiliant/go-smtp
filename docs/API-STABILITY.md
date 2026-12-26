@@ -286,9 +286,10 @@ the opposite conclusion for its own backend.
   existing gate, not a new mechanism. §3 of this document is the standing record
   of what happens to a rule with no gate.
 
-- **A callback that decides a reply returns `(*XxxResult, error)`.** A bare
+- **A field of `Backend` or `Session` that decides a reply returns
+  `(*XxxResult, error)`.** A bare
   `error`, a string or a slice cannot grow, and a reply can: RFC 4141 already adds
-  lines to the one for `RCPT`. A callback that only reports an event returns
+  lines to the one for `RCPT`. A field that only reports an event returns
   nothing. `smtpserver/api_surface_test.go` enforces both.
 
 **Redaction is behaviour, not shape.** The hook never sees SASL payloads and

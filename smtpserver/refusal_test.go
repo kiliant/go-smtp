@@ -64,7 +64,7 @@ func TestRefusalsAreAlwaysAnswered(t *testing.T) {
 		"several lines":      {code: 550, enhanced: policy, text: "no\nsee https://example.test", want: []string{"550-5.7.1 no", "550 5.7.1 see https://example.test"}},
 		"CR LF":              {code: 550, enhanced: policy, text: "no\r\n250 yes", want: []string{"550-5.7.1 no", "550 5.7.1 250 yes"}},
 		"status repeated":    {code: 550, enhanced: policy, text: "no\n5.7.1 see", want: []string{"550-5.7.1 no", "550 5.7.1 see"}},
-		"NUL, UTF-8, escape": {code: 450, text: "\x00\u00fc\x1b\xff", want: []string{"450 ????"}},
+		"NUL, UTF-8, escape": {code: 450, text: "\x00\u00fc\x1b\xff\u0085", want: []string{"450 ?????"}},
 		"no text":            {code: 450, enhanced: smtp.EnhancedCode{Class: 4, Subject: 2, Detail: 1}, want: []string{"450 4.2.1 Temporary server failure"}},
 		"enhanced disagrees": {code: 450, enhanced: policy, text: "no", want: []string{"450 4.0.0 no"}, logged: true},
 		"enhanced too large": {code: 550, enhanced: smtp.EnhancedCode{Class: 5, Subject: 1000}, text: "no", want: []string{"550 5.0.0 no"}, logged: true},

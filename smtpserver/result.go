@@ -32,8 +32,9 @@ type SuccessReply struct {
 	// Lines is the reply text, one element per line and at least one. RFC 5321
 	// §4.2 allows printable US-ASCII, space and tab, and §4.5.3.1.5 limits a
 	// line to 512 octets with its code, the enhanced status and CRLF; a longer
-	// text must be split into several lines. Only VRFY and EXPN replies may
-	// contain UTF-8, and only when their options say so (RFC 6531 §3.7.4.2).
+	// text must be split into several lines. UTF-8 is sent only where RFC 6531
+	// §3.7.4 permits it, which is in a mailbox name that the client is ready
+	// for. Elsewhere the framework replaces it or the reply that needs it.
 	Lines []string
 
 	_ struct{}
@@ -182,7 +183,7 @@ type DataResult struct {
 // successReply returns the reply to send after command succeeded: custom when
 // it can be sent as it is, otherwise fallback. refused reports that custom is a
 // refusal, which the caller must then act on.
-func (s *commandSession) successReply(command string, custom *SuccessReply, fallback wireReply) (reply wireReply, refused bool) {
+func (s *commandSession) successReply(command string, custom *SuccessReply, fallback wireReply, utf8Requested bool) (reply wireReply, refused bool) {
 	if custom == nil {
 		return fallback, false
 	}
@@ -201,7 +202,7 @@ func (s *commandSession) successReply(command string, custom *SuccessReply, fall
 	if err != nil {
 		s.server.reportError(fmt.Errorf("%w: %s: %w", errSuccessReplyContract, command, err), s.info)
 	}
-	return reply, refused
+	return restrictUTF8(command, reply, utf8Requested), refused
 }
 
 func checkSuccessReply(reply wireReply) error {
@@ -212,8 +213,8 @@ func checkSuccessReply(reply wireReply) error {
 		return errors.New("no text line")
 	}
 	for i, line := range reply.lines {
-		if strings.IndexFunc(line, func(r rune) bool { return r < 0x80 && !printableReplyRune(r) }) >= 0 {
-			return fmt.Errorf("control character in line %d", i+1)
+		if strings.IndexFunc(line, func(r rune) bool { return !printableReplyRune(r) }) >= 0 {
+			return fmt.Errorf("control character or broken UTF-8 in line %d", i+1)
 		}
 	}
 	// The encoder is the authority on what can be sent.

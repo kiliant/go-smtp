@@ -141,6 +141,8 @@ func TestSuccessReplies(t *testing.T) {
 		},
 		{name: "refusal", reply: &SuccessReply{Code: 550, Lines: []string{"no"}}, want: []string{"451 4.3.0 Temporary server failure"}, defect: true},
 		{name: "temporary refusal", reply: &SuccessReply{Code: 450, Lines: []string{"no"}}, want: []string{"451 4.3.0 Temporary server failure"}, defect: true},
+		{name: "C1 control character", reply: &SuccessReply{Code: 250, Lines: []string{"\u0085"}}, defect: true},
+		{name: "broken UTF-8", reply: &SuccessReply{Code: 250, Lines: []string{"\xff"}}, defect: true},
 		{name: "escape sequence", reply: &SuccessReply{Code: 250, Lines: []string{"\x1b[2J"}}, defect: true},
 		{name: "intermediate code", reply: &SuccessReply{Code: 354, Lines: []string{"go on"}}, defect: true},
 		{name: "no code", reply: &SuccessReply{Lines: []string{"ok"}}, defect: true},

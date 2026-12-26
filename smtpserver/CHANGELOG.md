@@ -108,7 +108,8 @@ v0.x; the changes make room for everything that has to be additive afterwards.
   reply from another server. The same happened with a code such as 571.
 - An error with a 2yz or 3yz code is answered 451. Before, it was sent as it was,
   so a failed login could be answered 235.
-- On shutdown, idle connections get 421 and are closed at once. Before, they were
+- UTF-8 in a reply is sent only where RFC 6531 §3.7.4 permits it.
+- On shutdown, connections between commands get 421 and are closed at once. Before, they were
   dropped without a word when the context of `Shutdown` expired.
 - `SCRAMKeys.Result.Failure` is sent only after the client has proved the
   password. Before, anyone could learn that an account was disabled.

@@ -33,12 +33,14 @@ type notComparable [0]func()
 // copy. Changing a field later has no effect.
 //
 // A callback refuses with an *smtp.Error, whose Text may have several lines.
-// Data alone refuses in its result, because recipients can differ; an error from
-// it means that the outcome is not known and is answered 451. Reply text is printable US-ASCII; other characters are replaced by "?". Code
-// 421 ends the connection once the reply is sent, followed by Reset, if a
-// transaction is open, and Close. An error without a 4yz or 5yz code is answered
-// with a temporary failure. A cause in smtp.Error.Err, or an error that is not
-// an *smtp.Error, goes to ServerOptions.ErrorLog and never to the peer.
+// Data alone refuses in its result, because recipients can differ; an error
+// from it means that the outcome is not known and is answered 451. In reply
+// text, UTF-8 is sent only where RFC 6531 §3.7.4 permits it; elsewhere it is
+// replaced, as control characters always are. Code 421 ends the connection once
+// the reply is sent, followed by Reset, if a transaction is open, and Close. An
+// error without a 4yz or 5yz code is answered with a temporary failure. A cause
+// in smtp.Error.Err, or an error that is not an *smtp.Error, goes to
+// ServerOptions.ErrorLog and never to the peer.
 //
 // Callers constructing a Session literal must use keyed fields.
 type Session struct {

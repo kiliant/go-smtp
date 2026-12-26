@@ -70,7 +70,9 @@ the human's.**
 8. **A refusal is always answered.** Text with several lines, the form
    `smtpclient` returns, used to end the connection without a reply, and so did a
    code outside the RFC 5321 grammar. Now each line is sent, characters a reply
-   may not contain become `?`, and a code that is no refusal becomes 451. The
+   may not contain become `?`, and a code that is no refusal becomes 451. UTF-8
+   is sent where RFC 6531 §3.7.4 permits it. Where a 251 or 551 would need it
+   without permission, the reply becomes 250 or 550 without the address. The
    cause in `smtp.Error.Err` goes to `ErrorLog`.
 9. **421 from a backend closes the connection** after the reply, as RFC 5321
    defines it. It is the only way for a backend to end a session.
