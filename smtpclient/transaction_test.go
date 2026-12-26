@@ -2,7 +2,6 @@ package smtpclient
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
@@ -141,7 +140,10 @@ func TestDataRejectionLeavesTransactionRecoverable(t *testing.T) {
 	}
 }
 
-func TestDataRequires250FinalReply(t *testing.T) {
+// RFC 5321 §4.2.5 transfers responsibility for the message with any 2yz reply,
+// and §4.2 has a client read a code it does not know by its first digit.
+// Reporting this as a failure would make a caller send the message again.
+func TestDataAcceptsAny2yzFinalReply(t *testing.T) {
 	raw, done := startFakeServer(t, []fakeStep{
 		{command: "EHLO client.test", replies: fakeReplies("250 fake.test\r\n")},
 		{command: "MAIL FROM:<sender@example.test>", replies: fakeReplies("250 sender ok\r\n")},
@@ -160,13 +162,9 @@ func TestDataRequires250FinalReply(t *testing.T) {
 	if err := c.Rcpt(context.Background(), "one@example.test", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Data(context.Background(), strings.NewReader(""), nil); err == nil {
-		t.Fatal("DATA 251 completion returned nil")
-	} else {
-		var smtpErr *smtp.Error
-		if !errors.As(err, &smtpErr) || smtpErr.Code != 251 {
-			t.Fatalf("DATA error = %v, want *smtp.Error code 251", err)
-		}
+	result, err := c.Data(context.Background(), strings.NewReader(""), nil)
+	if err != nil || len(result) != 1 || !result[0].Accepted() || result[0].Code != 251 {
+		t.Fatalf("DATA = %+v, %v; want one accepted result with code 251", result, err)
 	}
 	c.conn.mu.Lock()
 	defer c.conn.mu.Unlock()

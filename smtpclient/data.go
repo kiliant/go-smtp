@@ -30,8 +30,8 @@ type DataOptions struct {
 // copied to each entry so the result shape remains compatible with LMTP.
 //
 // A failure after the end-of-data terminator may have been sent, and before a
-// final reply was received, wraps ErrFinalStatusUnknown: the server may have
-// accepted the message. In LMTP mode Data then also returns the authoritative
+// 2yz, 4yz or 5yz final reply was received, wraps ErrFinalStatusUnknown: the
+// server may have accepted the message. In LMTP mode Data then also returns the authoritative
 // per-recipient results already received; ErrFinalStatusUnknown documents the
 // contract.
 func (c *Client) Data(ctx context.Context, r io.Reader, opts *DataOptions) (smtp.DataResult, error) {
@@ -96,7 +96,7 @@ func (c *Client) Data(ctx context.Context, r io.Reader, opts *DataOptions) (smtp
 	}
 	// Close writes the end-of-data terminator. From here on a failure may
 	// follow the server's acceptance, so it carries ErrFinalStatusUnknown
-	// unless a reply was actually received.
+	// unless a reply that decides was actually received.
 	if err := dw.Close(); err != nil {
 		c.conn.poison()
 		return nil, finalStatusUnknown("DATA", transportError("DATA", err))
@@ -119,15 +119,7 @@ func (c *Client) Data(ctx context.Context, r io.Reader, opts *DataOptions) (smtp
 		c.conn.smtpUTF8 = false
 	}
 	c.conn.mu.Unlock()
-	if err := unexpectedReply("DATA", reply, c.conn.enhancedStatusCodes(), 250); err != nil {
-		return nil, err
-	}
-	result := make(smtp.DataResult, len(recipients))
-	for i, recipient := range recipients {
-		errReply := replyError("DATA", reply, c.conn.enhancedStatusCodes())
-		result[i] = smtp.RecipientResult{Recipient: recipient, Command: "DATA", Code: errReply.Code, Enhanced: errReply.Enhanced, Text: errReply.Text}
-	}
-	return result, nil
+	return c.finalResult("DATA", recipients, reply)
 }
 
 type deadlineWriter struct {
