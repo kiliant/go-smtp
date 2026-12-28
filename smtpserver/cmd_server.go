@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"time"
@@ -143,8 +144,16 @@ func (h *connectionHello) get() string {
 // ends with Shutdown: it covers everything that no message depends on, which is
 // the connection setup and the wait for the next command.
 func (s *Server) serveConnection(ctx, running context.Context, cancel context.CancelFunc, raw net.Conn) {
+	var connInfo *ConnInfo
 	defer cancel()
 	defer s.connections.unregister(raw)
+	// The last resort for backend code that runs outside the command loop:
+	// NewSession, the final Reset, Close and the callbacks of the tls.Config.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			s.reportError(panicError(recovered), connInfo)
+		}
+	}()
 	defer raw.Close()
 
 	transport := raw
@@ -162,7 +171,7 @@ func (s *Server) serveConnection(ctx, running context.Context, cancel context.Ca
 	}
 
 	hello := &connectionHello{}
-	connInfo := &ConnInfo{
+	connInfo = &ConnInfo{
 		Mode:       publicMode(s.mode),
 		LocalAddr:  raw.LocalAddr(),
 		RemoteAddr: raw.RemoteAddr(),
@@ -198,9 +207,10 @@ func (s *Server) serveConnection(ctx, running context.Context, cancel context.Ca
 
 	connection := newCommandSession(s, ctx, raw, transport, tlsState, hello, connInfo, backendSession)
 	defer connection.close()
+	// Recover here as well, so that a panic in Close cannot hide this one.
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			s.reportError(fmt.Errorf("smtpserver: backend or command panic: %v", recovered), connInfo)
+			s.reportError(panicError(recovered), connInfo)
 		}
 	}()
 	if err := connection.writeReply(wireReply{code: 220, text: s.identity + " Service ready", context: smtpwire.ReplyContextGreeting}); err != nil {
@@ -228,6 +238,12 @@ func (s *Server) writeGreetingError(conn net.Conn, err error, info *ConnInfo) {
 	reply.context = smtpwire.ReplyContextGreeting
 	_ = conn.SetWriteDeadline(time.Now().Add(farewellTimeout))
 	_ = encodeWireReply(conn, reply)
+}
+
+// panicError must be called by the deferred function that recovered: only there
+// does the stack still show where the panic came from.
+func panicError(recovered any) error {
+	return fmt.Errorf("smtpserver: backend or command panic: %v\n%s", recovered, debug.Stack())
 }
 
 func (s *Server) reportError(err error, conn *ConnInfo) {

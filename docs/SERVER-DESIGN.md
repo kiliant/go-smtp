@@ -88,6 +88,11 @@ approved them, together with the 451 rule in point 2, later on 2026-12-26.
     after v1; another mode could be added to `ShutdownOptions`. `Shutdown` may be
     called again; every call waits with its own context, and the first to expire
     ends the connections.
+14. **A panic in backend code ends its connection, not the server** (approved
+    2026-12-28). That was true for command handlers, but not for `NewSession`,
+    the final `Reset`, `Close` and the callbacks of the `tls.Config`. The peer gets
+    no reply, `Close` is called even if the final `Reset` panicked, and `ErrorLog`
+    receives the panic with its stack.
 
 ### Revision 4 (2026-08-04) — what changed and why
 

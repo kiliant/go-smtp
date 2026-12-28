@@ -125,8 +125,9 @@ type ServerOptions struct {
 	// payloads or message content. It is called from every connection's
 	// goroutine and must be safe for concurrent use.
 	Trace func(smtp.TraceEvent)
-	// ErrorLog receives framework and backend-contract defects, and the cause of
-	// a refusal that the peer does not learn. Nil discards them; protocol
+	// ErrorLog receives framework and backend-contract defects, panics in backend
+	// callbacks, and the cause of a refusal that the peer does not learn. Nil
+	// discards them, so set it to find out about a panic; protocol
 	// outcomes still reach the peer where framing permits. It is called from
 	// every connection's goroutine and must be safe for concurrent use.
 	ErrorLog func(ErrorEvent)

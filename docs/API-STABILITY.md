@@ -228,6 +228,19 @@ The purpose of the rule is kept. Adding a field to `Options` still breaks
 nobody, and a caller whose configuration works today keeps working. The
 exception covers `New` only: `Deliver` accepts nil `*DeliverOptions`.
 
+### Exception: `smtpserver.NewServer(nil)` fails — APPROVED 2026-12-28
+
+`nil` options mean "defaults" here too, and the defaults lack two fields that
+nobody can choose for the caller: `Listener` and `Backend`. `NewServer(nil)`
+returns an error that names both.
+
+The alternatives are worse. Moving both into parameters breaks the rule that
+options go in structs. A default listener would open a port nobody asked for, and
+a default backend would accept mail and lose it.
+
+As above, adding a field to `ServerOptions` breaks nobody. The exception covers
+`NewServer` only: `Serve` and `Shutdown` accept nil options.
+
 ## 4. Exported interfaces are a liability
 
 Adding a method to an exported interface breaks every external implementer.

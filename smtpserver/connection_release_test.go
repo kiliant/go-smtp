@@ -17,7 +17,6 @@ func TestConnectionSourceCapacityReleasedOnTeardownPaths(t *testing.T) {
 		backend   func() *Backend
 		configure func(*ServerOptions)
 		interact  func(*testing.T, net.Conn, *bufio.Reader, context.CancelFunc, *Server)
-		wantPanic bool
 	}{
 		{
 			name:    "normal EOF",
@@ -77,8 +76,7 @@ func TestConnectionSourceCapacityReleasedOnTeardownPaths(t *testing.T) {
 					panic("session setup panic")
 				}}
 			},
-			interact:  func(*testing.T, net.Conn, *bufio.Reader, context.CancelFunc, *Server) {},
-			wantPanic: true,
+			interact: func(*testing.T, net.Conn, *bufio.Reader, context.CancelFunc, *Server) {},
 		},
 		{
 			name: "invalid session",
@@ -183,8 +181,8 @@ func TestConnectionSourceCapacityReleasedOnTeardownPaths(t *testing.T) {
 			test.interact(t, client, bufio.NewReader(client), cancel, server)
 			select {
 			case recovered := <-done:
-				if (recovered != nil) != test.wantPanic {
-					t.Fatalf("panic = %v, want panic %v", recovered, test.wantPanic)
+				if recovered != nil {
+					t.Fatalf("panic reached the caller: %v", recovered)
 				}
 			case <-time.After(time.Second):
 				t.Fatal("connection handler did not exit")

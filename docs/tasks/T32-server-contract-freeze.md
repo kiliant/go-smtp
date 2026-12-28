@@ -78,8 +78,8 @@ policy: the name the client gave in `EHLO`/`HELO`/`LHLO`, as a function on
 
 `NewServer(nil)` fails, because `Listener` and `Backend` are required.
 `API-STABILITY.md` §3 says that a nil options pointer must always be valid, so
-this needs a written exception approved by the human before v1, like the one for
-`smtpdeliver.New`. The alternative, moving both into parameters, breaks the rule
+this needs a written exception, like the one for `smtpdeliver.New`. The human
+approved it on 2026-12-28. The alternative, moving both into parameters, breaks the rule
 that options go in structs.
 
 ## Added by the review

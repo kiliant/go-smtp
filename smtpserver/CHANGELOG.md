@@ -9,8 +9,12 @@ This module is versioned independently from the stable root client module.
 
 ## [Unreleased]
 
-These are the last planned breaking changes before v1.0.0. The module is still
-v0.x; the changes make room for everything that has to be additive afterwards.
+## [0.2.0] - 2026-12-28
+
+These are the last planned breaking changes before v1.0.0, which is to follow in
+about four weeks if nothing else has to change. They make room for everything
+that has to be additive afterwards. If the new contract does not fit your backend,
+please open an issue now.
 
 ### Changed
 
@@ -126,6 +130,11 @@ v0.x; the changes make room for everything that has to be additive afterwards.
   too. Before, the listener error hid it.
 - The example servers wait for `Shutdown` before they exit. Before, they exited
   as soon as `Serve` returned, which could cut off a message being stored.
+- **A panic in `NewSession`, in the final `Reset`, in `Close` or in a callback of
+  the `tls.Config` no longer ends the whole process.** It ends its connection, as
+  a panic in a command handler already did. `Close` is called even if the final
+  `Reset` panics.
+- A panic is reported to `ErrorLog` with its stack. Before, the stack was missing.
 - `SCRAMKeys.Result.Failure` is sent only after the client has proved the
   password. Before, anyone could learn that an account was disabled.
 - The cause in `smtp.Error.Err`, and an error from `NewSession`, reach
@@ -188,5 +197,6 @@ in [`.github/RELEASING.md`](../.github/RELEASING.md). Server tags use the
 directory prefix, for example `smtpserver/v0.1.0`; they do not advance the root
 module's `apidiff` baseline.
 
-[Unreleased]: https://github.com/kiliant/go-smtp/compare/smtpserver/v0.1.0...HEAD
+[Unreleased]: https://github.com/kiliant/go-smtp/compare/smtpserver/v0.2.0...HEAD
+[0.2.0]: https://github.com/kiliant/go-smtp/compare/smtpserver/v0.1.0...smtpserver/v0.2.0
 [0.1.0]: https://github.com/kiliant/go-smtp/releases/tag/smtpserver%2Fv0.1.0

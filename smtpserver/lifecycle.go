@@ -66,10 +66,10 @@ func (l *sessionLifecycle) resetIfOpen(ctx context.Context, reason ResetReason) 
 }
 
 // close calls ResetSessionEnd only for live transaction state and calls Close
-// exactly once after that final reset.
+// exactly once after that final reset, even if the reset panics.
 func (l *sessionLifecycle) close(ctx context.Context) {
 	l.closeOnce.Do(func() {
+		defer l.session.Close(ctx, nil)
 		l.resetIfOpen(ctx, ResetSessionEnd)
-		l.session.Close(ctx, nil)
 	})
 }

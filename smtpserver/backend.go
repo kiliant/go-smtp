@@ -24,6 +24,10 @@ const (
 // NewSession is required. Future ESMTP extensions add fields to Backend or
 // Session; they never add methods to an exported interface.
 //
+// A panic in NewSession or in a callback of Session ends that connection without
+// a reply. The server goes on, and ServerOptions.ErrorLog receives the panic with
+// its stack.
+//
 // Callers constructing a Backend literal must use keyed fields.
 type Backend struct {
 	// NewSession is called once for each accepted connection, before the
