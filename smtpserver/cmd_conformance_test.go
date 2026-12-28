@@ -369,24 +369,24 @@ func (b *commandTestBackend) backend() *Backend {
 	return &Backend{NewSession: func(context.Context, *ConnInfo, *NewSessionOptions) (*Session, error) {
 		var recipients []string
 		return &Session{
-			Mail: func(_ context.Context, _ string, params *smtp.MailOptions, _ *MailOptions) error {
+			Mail: func(_ context.Context, _ string, params *smtp.MailOptions, _ *MailOptions) (*MailResult, error) {
 				b.mu.Lock()
 				b.mailParams = params
 				b.mu.Unlock()
 				recipients = nil
-				return nil
+				return nil, nil
 			},
-			Rcpt: func(_ context.Context, recipient string, params *smtp.RcptOptions, _ *RcptOptions) error {
+			Rcpt: func(_ context.Context, recipient string, params *smtp.RcptOptions, _ *RcptOptions) (*RcptResult, error) {
 				if b.rejectRecipients {
-					return &smtp.Error{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 1, Detail: 1}, Text: "No such user"}
+					return nil, &smtp.Error{Code: 550, Enhanced: smtp.EnhancedCode{Class: 5, Subject: 1, Detail: 1}, Text: "No such user"}
 				}
 				b.mu.Lock()
 				b.rcptParams = params
 				b.mu.Unlock()
 				recipients = append(recipients, recipient)
-				return nil
+				return nil, nil
 			},
-			Data: func(_ context.Context, reader io.Reader, _ *DataOptions) (smtp.DataResult, error) {
+			Data: func(_ context.Context, reader io.Reader, _ *DataOptions) (*DataResult, error) {
 				data, err := io.ReadAll(reader)
 				b.mu.Lock()
 				b.dataCalls++
@@ -406,7 +406,7 @@ func (b *commandTestBackend) backend() *Backend {
 						result[i].Recipient = recipients[i]
 					}
 				}
-				return result, nil
+				return &DataResult{Recipients: result}, nil
 			},
 			Reset: func(_ context.Context, reason ResetReason, _ *ResetOptions) {
 				b.mu.Lock()

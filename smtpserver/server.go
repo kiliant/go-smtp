@@ -24,6 +24,7 @@ const (
 	defaultDataTimeout             = 10 * time.Minute
 )
 
+// defaultAuthMechanismsAfterTLS is also the list of every implemented mechanism.
 var defaultAuthMechanismsAfterTLS = []string{
 	"SCRAM-SHA-256-PLUS",
 	"SCRAM-SHA-256",
@@ -112,20 +113,26 @@ type ServerOptions struct {
 	RequireAuth bool
 	// AuthMechanismsBeforeTLS is an ordered, case-insensitive allowlist. Nil
 	// selects the safe default of no plaintext AUTH advertisement; a non-nil
-	// empty slice disables it explicitly.
+	// empty slice disables it explicitly. A name the framework does not
+	// implement is a configuration error.
 	AuthMechanismsBeforeTLS []string
 	// AuthMechanismsAfterTLS is an ordered, case-insensitive allowlist. Nil
 	// selects every SASL responder implemented by the framework; a non-nil
-	// empty slice disables AUTH after TLS.
+	// empty slice disables AUTH after TLS. A name the framework does not
+	// implement is a configuration error.
 	AuthMechanismsAfterTLS []string
 	// Trace receives redacted protocol-line events. It never receives SASL
-	// payloads or message content.
+	// payloads or message content. It is called from every connection's
+	// goroutine and must be safe for concurrent use.
 	Trace func(smtp.TraceEvent)
-	// ErrorLog receives framework and backend-contract defects. Nil discards
-	// them; protocol outcomes still reach the peer where framing permits.
+	// ErrorLog receives framework and backend-contract defects, and the cause of
+	// a refusal that the peer does not learn. Nil discards them; protocol
+	// outcomes still reach the peer where framing permits. It is called from
+	// every connection's goroutine and must be safe for concurrent use.
 	ErrorLog func(ErrorEvent)
 
 	_ struct{}
+	_ notComparable
 }
 
 // Server owns one RFC 5321 SMTP or RFC 2033 LMTP listener, its active
@@ -153,10 +160,10 @@ type Server struct {
 	authBefore      []string
 	authAfter       []string
 
-	shutdownOnce sync.Once
-	shutdownErr  error
-	serveMu      sync.Mutex
-	served       bool
+	closeOnce sync.Once // of the listener, by Shutdown
+	closeErr  error
+	serveMu   sync.Mutex
+	served    bool
 }
 
 // NewServer validates opts and constructs one RFC 5321 SMTP or RFC 2033 LMTP
@@ -313,29 +320,48 @@ func NewServer(opts *ServerOptions) (*Server, error) {
 	}, nil
 }
 
-// Shutdown stops accepting new RFC 5321 SMTP or RFC 2033 LMTP connections,
-// cancels active handler contexts, and waits for connections to leave at a
-// protocol-legal point. When ctx expires, it force-closes remaining transports
-// and returns ctx.Err().
+// Shutdown stops accepting new RFC 5321 SMTP or RFC 2033 LMTP connections and
+// ends the existing ones with 421. A connection that is between two commands
+// ends at once, even inside a transaction. A command that is running may finish
+// first. For DATA that includes the rest of the message, for BDAT only the rest
+// of the current chunk.
+//
+// When ctx expires, Shutdown cancels the contexts of the remaining handlers,
+// closes their connections and returns ctx.Err(). It does not wait for these
+// handlers or for Session.Close, which has its own context and is never
+// cancelled by Shutdown. Use a ctx with a deadline: a peer that goes
+// silent in the middle of a command, such as DATA, BDAT, AUTH or STARTTLS, holds
+// Shutdown until then or until the timeout of the command.
+//
+// Shutdown may be called again, also while another call is waiting. Every call
+// waits with its own ctx, and the first ctx to expire ends the connections for
+// all of them. A nil error means that every connection has ended and every
+// Session.Close has returned, so a second call can wait for the handlers that
+// the first one cancelled. It does not mean that every message was completed:
+// another call or a timeout may have cut one off. An error from closing the
+// listener is returned in place of nil.
 func (s *Server) Shutdown(ctx context.Context, opts *ShutdownOptions) error {
 	if ctx == nil {
 		panic("smtpserver: nil context")
 	}
-	s.shutdownOnce.Do(func() {
+	s.closeOnce.Do(func() {
 		if err := s.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-			s.shutdownErr = err
-		}
-		if err := s.connections.shutdown(ctx); err != nil && s.shutdownErr == nil {
-			s.shutdownErr = err
+			s.closeErr = err
 		}
 	})
-	return s.shutdownErr
+	if err := s.connections.shutdown(ctx); err != nil {
+		return err
+	}
+	return s.closeErr
 }
 
 // ShutdownOptions controls RFC 5321 or RFC 2033 Server.Shutdown. Nil means
 // defaults.
 // Callers constructing a ShutdownOptions literal must use keyed fields.
-type ShutdownOptions struct{ _ struct{} }
+type ShutdownOptions struct {
+	_ struct{}
+	_ notComparable
+}
 
 // ErrorEvent reports one operational RFC 5321 SMTP or RFC 2033 LMTP framework
 // or backend-contract defect. It is not a protocol error model: SMTP/LMTP
@@ -351,6 +377,7 @@ type ErrorEvent struct {
 	Connection *ConnInfo
 
 	_ struct{}
+	_ notComparable
 }
 
 func internalMode(mode Mode) (listenerMode, string) {

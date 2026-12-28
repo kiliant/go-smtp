@@ -19,6 +19,7 @@ type commandSession struct {
 	raw       net.Conn
 	transport net.Conn
 	tlsState  *connectionTLSState
+	hello     *connectionHello
 	info      *ConnInfo
 	backend   *Session
 	lifecycle *sessionLifecycle
@@ -181,6 +182,7 @@ func (s *commandSession) handleHello(command smtpwire.Command) (commandAction, e
 		return commandAction{}, err
 	}
 	s.state.hello = hello.Domain
+	s.hello.set(hello.Domain)
 	s.extended = hello.Verb != "HELO"
 	s.smtpUTF8 = false
 	s.binaryMIME = false
@@ -261,7 +263,7 @@ func (s *commandSession) handleMail(command smtpwire.Command) (commandAction, er
 		return commandAction{}, nil
 	}
 	ctx, cancel := s.commandContext(s.server.timeouts.command)
-	err = s.lifecycle.mail(ctx, path.Mailbox, params, nil)
+	result, err := s.lifecycle.mail(ctx, path.Mailbox, params, nil)
 	cancel()
 	if err != nil {
 		if s.state.phase == phaseMail || s.state.phase == phaseRecipients {
@@ -270,16 +272,20 @@ func (s *commandSession) handleMail(command smtpwire.Command) (commandAction, er
 		s.clearTransaction()
 		return s.backendReply("MAIL", err, 451, "Temporary server failure")
 	}
+	reply, refused := s.successReply("MAIL", result.reply(), wireReply{code: 250, enhanced: smtp.EnhancedCode{Class: 2, Subject: 1, Detail: 0}, text: "Sender OK"}, false)
+	if refused {
+		ctx, cancel := s.commandContext(s.server.timeouts.command)
+		s.lifecycle.reset(ctx, ResetFailed)
+		cancel()
+		return commandAction{}, s.writeReply(reply)
+	}
 	if err := s.state.transition(eventMailAccepted); err != nil {
 		return commandAction{}, err
 	}
 	s.smtpUTF8 = requestedUTF8
 	s.binaryMIME = params != nil && params.Transport != nil && params.Transport.Body == smtp.BodyTypeBinaryMIME
 	s.recipients = nil
-	if err := s.writeReply(wireReply{code: 250, enhanced: smtp.EnhancedCode{Class: 2, Subject: 1, Detail: 0}, text: "Sender OK"}); err != nil {
-		return commandAction{}, err
-	}
-	return commandAction{}, nil
+	return commandAction{}, s.writeReply(reply)
 }
 
 func (s *commandSession) handleRcpt(command smtpwire.Command) (commandAction, error) {
@@ -305,15 +311,14 @@ func (s *commandSession) handleRcpt(command smtpwire.Command) (commandAction, er
 		return s.syntaxReply("RCPT parameter")
 	}
 	ctx, cancel := s.commandContext(s.server.timeouts.command)
-	replyOptions := &RcptOptions{}
-	err = s.backend.Rcpt(ctx, path.Mailbox, params, replyOptions)
+	result, err := s.backend.Rcpt(ctx, path.Mailbox, params, nil)
 	cancel()
 	if err != nil {
 		return s.backendReply("RCPT", err, 451, "Temporary server failure")
 	}
-	if err := validateRcptSuccessLines(replyOptions.SuccessLines); err != nil {
-		s.server.reportError(err, s.info)
-		return s.backendReply("RCPT", err, 451, "Temporary server failure")
+	reply, refused := s.successReply("RCPT", result.reply(), wireReply{code: 250, enhanced: smtp.EnhancedCode{Class: 2, Subject: 1, Detail: 5}, text: "Recipient OK"}, s.smtpUTF8)
+	if refused {
+		return commandAction{}, s.writeReply(reply)
 	}
 	s.recipients = append(s.recipients, path.Mailbox)
 	if s.state.phase == phaseMail {
@@ -321,25 +326,7 @@ func (s *commandSession) handleRcpt(command smtpwire.Command) (commandAction, er
 			return commandAction{}, err
 		}
 	}
-	reply := wireReply{code: 250, enhanced: smtp.EnhancedCode{Class: 2, Subject: 1, Detail: 5}, text: "Recipient OK"}
-	if len(replyOptions.SuccessLines) != 0 {
-		reply.enhanced = smtp.EnhancedCode{}
-		reply.text = ""
-		reply.lines = append([]string{"Recipient OK"}, replyOptions.SuccessLines...)
-	}
-	if err := s.writeReply(reply); err != nil {
-		return commandAction{}, err
-	}
-	return commandAction{}, nil
-}
-
-func validateRcptSuccessLines(lines []string) error {
-	for _, line := range lines {
-		if line == "" || strings.ContainsAny(line, "\r\n\x00") {
-			return errors.New("smtpserver: Session.Rcpt returned an invalid success continuation line")
-		}
-	}
-	return nil
+	return commandAction{}, s.writeReply(reply)
 }
 
 func (s *commandSession) handleRSET(command smtpwire.Command) (commandAction, error) {
@@ -376,26 +363,36 @@ func (s *commandSession) handleQUIT(command smtpwire.Command) (commandAction, er
 	return commandAction{synchronizationPoint: true, closeConnection: true}, nil
 }
 
+// cutSMTPUTF8 splits the RFC 6531 section 3.7.4.2 parameter from the argument of
+// VRFY or EXPN.
+func (s *commandSession) cutSMTPUTF8(argument string) (value string, utf8 bool) {
+	i := strings.LastIndexByte(argument, ' ')
+	if !s.extended || i < 1 || !strings.EqualFold(argument[i+1:], string(smtp.ExtSMTPUTF8)) {
+		return argument, false
+	}
+	return strings.TrimRight(argument[:i], " "), true
+}
+
 func (s *commandSession) handleVRFY(command smtpwire.Command) (commandAction, error) {
 	if command.Argument == "" {
 		return s.syntaxReply("VRFY address")
 	}
+	fallback := wireReply{code: 252, enhanced: smtp.EnhancedCode{Class: 2, Subject: 5, Detail: 2}, text: "Cannot VRFY user, but will accept message"}
 	if s.backend.Verify == nil {
-		if err := s.writeReply(wireReply{code: 252, enhanced: smtp.EnhancedCode{Class: 2, Subject: 5, Detail: 2}, text: "Cannot VRFY user, but will accept message"}); err != nil {
+		if err := s.writeReply(fallback); err != nil {
 			return commandAction{}, err
 		}
 		return commandAction{synchronizationPoint: true}, nil
 	}
+	address, utf8 := s.cutSMTPUTF8(command.Argument)
 	ctx, cancel := s.commandContext(s.server.timeouts.command)
-	result, err := s.backend.Verify(ctx, command.Argument, nil)
+	result, err := s.backend.Verify(ctx, address, &VerifyOptions{SMTPUTF8: utf8})
 	cancel()
 	if err != nil {
-		return s.backendReply("VRFY", err, 451, "Temporary server failure")
+		return s.refuse("VRFY", err, 451, "Temporary server failure", utf8)
 	}
-	if result == "" {
-		result = command.Argument
-	}
-	if err := s.writeReply(wireReply{code: 250, enhanced: smtp.EnhancedCode{Class: 2, Subject: 1, Detail: 5}, text: result}); err != nil {
+	reply, _ := s.successReply("VRFY", result.reply(), fallback, utf8)
+	if err := s.writeReply(reply); err != nil {
 		return commandAction{}, err
 	}
 	return commandAction{synchronizationPoint: true}, nil
@@ -408,16 +405,15 @@ func (s *commandSession) handleEXPN(command smtpwire.Command) (commandAction, er
 	if s.backend.Expand == nil {
 		return s.notImplementedReply("EXPN")
 	}
+	list, utf8 := s.cutSMTPUTF8(command.Argument)
 	ctx, cancel := s.commandContext(s.server.timeouts.command)
-	addresses, err := s.backend.Expand(ctx, command.Argument, nil)
+	result, err := s.backend.Expand(ctx, list, &ExpandOptions{SMTPUTF8: utf8})
 	cancel()
 	if err != nil {
-		return s.backendReply("EXPN", err, 451, "Temporary server failure")
+		return s.refuse("EXPN", err, 451, "Temporary server failure", utf8)
 	}
-	if len(addresses) == 0 {
-		addresses = []string{"No members"}
-	}
-	if err := s.writeReply(wireReply{code: 250, lines: addresses}); err != nil {
+	reply, _ := s.successReply("EXPN", result.reply(), wireReply{code: 252, enhanced: smtp.EnhancedCode{Class: 2, Subject: 5, Detail: 2}, text: "Cannot EXPN list, but will accept message"}, utf8)
+	if err := s.writeReply(reply); err != nil {
 		return commandAction{}, err
 	}
 	return commandAction{synchronizationPoint: true}, nil
@@ -428,12 +424,13 @@ func (s *commandSession) handleHELP(command smtpwire.Command) (commandAction, er
 		return s.notImplementedReply("HELP")
 	}
 	ctx, cancel := s.commandContext(s.server.timeouts.command)
-	text, err := s.backend.Help(ctx, command.Argument, nil)
+	result, err := s.backend.Help(ctx, command.Argument, nil)
 	cancel()
 	if err != nil {
 		return s.backendReply("HELP", err, 451, "Temporary server failure")
 	}
-	if err := s.writeReply(wireReply{code: 214, text: text}); err != nil {
+	reply, _ := s.successReply("HELP", result.reply(), wireReply{code: 214, enhanced: smtp.EnhancedCode{Class: 2, Subject: 0, Detail: 0}, text: "See RFC 5321"}, s.smtpUTF8)
+	if err := s.writeReply(reply); err != nil {
 		return commandAction{}, err
 	}
 	return commandAction{synchronizationPoint: true}, nil
@@ -447,12 +444,13 @@ func (s *commandSession) handleETRN(command smtpwire.Command) (commandAction, er
 		return s.notImplementedReply("ETRN")
 	}
 	ctx, cancel := s.commandContext(s.server.timeouts.command)
-	err := s.backend.ETRN(ctx, command.Argument, nil)
+	result, err := s.backend.ETRN(ctx, command.Argument, nil)
 	cancel()
 	if err != nil {
 		return s.backendReply("ETRN", err, 451, "Temporary server failure")
 	}
-	if err := s.writeReply(wireReply{code: 250, enhanced: smtp.EnhancedCode{Class: 2, Subject: 0, Detail: 0}, text: "Queuing started"}); err != nil {
+	reply, _ := s.successReply("ETRN", result.reply(), wireReply{code: 250, enhanced: smtp.EnhancedCode{Class: 2, Subject: 0, Detail: 0}, text: "Queuing started"}, s.smtpUTF8)
+	if err := s.writeReply(reply); err != nil {
 		return commandAction{}, err
 	}
 	return commandAction{synchronizationPoint: true}, nil
@@ -480,14 +478,18 @@ func (s *commandSession) notImplementedReply(command string) (commandAction, err
 }
 
 func (s *commandSession) backendReply(command string, err error, fallbackCode int, fallbackText string) (commandAction, error) {
-	var protocol *smtp.Error
-	if !errors.As(err, &protocol) {
-		s.server.reportError(fmt.Errorf("smtpserver: %s backend: %w", command, err), s.info)
+	return s.refuse(command, err, fallbackCode, fallbackText, s.smtpUTF8)
+}
+
+func (s *commandSession) refuse(command string, err error, fallbackCode int, fallbackText string, utf8Requested bool) (commandAction, error) {
+	reply, cause := errorReply(command, err, fallbackCode, fallbackText, utf8Requested)
+	if cause != nil {
+		s.server.reportError(fmt.Errorf("smtpserver: %s backend: %w", command, cause), s.info)
 	}
-	if writeErr := s.writeReply(errorReply(command, err, fallbackCode, fallbackText)); writeErr != nil {
+	if writeErr := s.writeReply(reply); writeErr != nil {
 		return commandAction{}, writeErr
 	}
-	return commandAction{synchronizationPoint: synchronizationPoint(command)}, nil
+	return commandAction{synchronizationPoint: synchronizationPoint(command), closeConnection: reply.code == closingCode}, nil
 }
 
 func (s *commandSession) clearTransaction() {

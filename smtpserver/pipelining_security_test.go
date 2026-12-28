@@ -60,9 +60,9 @@ func TestPipeliningSecuritySynchronizationGroups(t *testing.T) {
 				return nil, err
 			}
 			rcpt := session.Rcpt
-			session.Rcpt = func(ctx context.Context, recipient string, params *smtp.RcptOptions, opts *RcptOptions) error {
+			session.Rcpt = func(ctx context.Context, recipient string, params *smtp.RcptOptions, opts *RcptOptions) (*RcptResult, error) {
 				if strings.Contains(recipient, "rejected") {
-					return &smtp.Error{Code: 550, Enhanced: smtp.ParseEnhancedCode("5.1.1"), Text: "No such user"}
+					return nil, &smtp.Error{Code: 550, Enhanced: smtp.ParseEnhancedCode("5.1.1"), Text: "No such user"}
 				}
 				return rcpt(ctx, recipient, params, opts)
 			}

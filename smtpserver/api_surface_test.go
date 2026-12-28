@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,6 +46,23 @@ func checkPackageSurface(t *testing.T, directory string) {
 	}
 }
 
+func notComparableField(structure *ast.StructType) bool {
+	for _, field := range structure.Fields.List {
+		if id, ok := field.Type.(*ast.Ident); ok && id.Name == "notComparable" && len(field.Names) == 1 && field.Names[0].Name == "_" {
+			return true
+		}
+	}
+	return false
+}
+
+func TestExportedStructsAreNotComparable(t *testing.T) {
+	for _, value := range []any{MailOptions{}, MailResult{}, SuccessReply{}, ConnInfo{}, ServerOptions{}, ErrorEvent{}} {
+		if reflect.TypeOf(value).Comparable() {
+			t.Errorf("%T is comparable", value)
+		}
+	}
+}
+
 func checkTypeDeclarations(t *testing.T, set *token.FileSet, filename string, declaration *ast.GenDecl, imports map[string]string) {
 	if declaration.Tok != token.TYPE {
 		return
@@ -70,6 +88,11 @@ func checkTypeDeclarations(t *testing.T, set *token.FileSet, filename string, de
 		if externallyConstructible(structure) && !hasGuard(structure) {
 			t.Errorf("%s: exported constructible struct %s lacks an unexported guard", position(set, filename, typeSpec.Pos()), typeSpec.Name.Name)
 		}
+		// A struct with a guard is one callers may hold by value. If it were
+		// comparable, a slice, map or function field could never be added.
+		if hasGuard(structure) && !notComparableField(structure) {
+			t.Errorf("%s: exported struct %s has no blank notComparable field", position(set, filename, typeSpec.Pos()), typeSpec.Name.Name)
+		}
 		for _, field := range structure.Fields.List {
 			if len(field.Names) == 0 || !field.Names[0].IsExported() {
 				continue
@@ -83,6 +106,9 @@ func checkTypeDeclarations(t *testing.T, set *token.FileSet, filename string, de
 			}
 			if !optionsLast(function) {
 				t.Errorf("%s: handler field %s.%s has no trailing *Options", position(set, filename, field.Pos()), typeSpec.Name.Name, field.Names[0].Name)
+			}
+			if !resultStructOrNothing(function) {
+				t.Errorf("%s: handler field %s.%s must return (*XxxResult, error) or nothing", position(set, filename, field.Pos()), typeSpec.Name.Name, field.Names[0].Name)
 			}
 		}
 	}
@@ -206,6 +232,25 @@ func optionsLast(function *ast.FuncType) bool {
 	}
 	identifier, ok := pointer.X.(*ast.Ident)
 	return ok && strings.HasSuffix(identifier.Name, "Options")
+}
+
+// resultStructOrNothing reports whether a handler can gain a result later: it
+// returns nothing, because it decides nothing, or a pointer to a struct of this
+// package and an error.
+func resultStructOrNothing(function *ast.FuncType) bool {
+	if function.Results == nil {
+		return true
+	}
+	if len(function.Results.List) != 2 {
+		return false
+	}
+	pointer, ok := function.Results.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	_, ok = pointer.X.(*ast.Ident)
+	last, isIdent := function.Results.List[1].Type.(*ast.Ident)
+	return ok && isIdent && last.Name == "error"
 }
 
 func position(set *token.FileSet, filename string, pos token.Pos) string {

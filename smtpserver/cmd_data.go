@@ -163,7 +163,11 @@ func (s *commandSession) evaluateContent(command string, content io.Reader) (dat
 	reader := io.MultiReader(strings.NewReader(header), content)
 	ctx, cancel := s.commandContext(s.server.timeouts.data)
 	evaluation := evaluateDataCall(ctx, s.state.mode, s.recipients, command, reader, func(ctx context.Context, reader io.Reader) (smtp.DataResult, error) {
-		return s.backend.Data(ctx, reader, nil)
+		result, err := s.backend.Data(ctx, reader, nil)
+		if result == nil {
+			return nil, err
+		}
+		return result.Recipients, err
 	})
 	cancel()
 	if evaluation.defect != nil {
@@ -194,12 +198,15 @@ func (s *commandSession) finishContent(evaluation dataEvaluation) (action comman
 			err = transitionErr
 		}
 	}()
+	closing := false
 	for _, result := range evaluation.result {
-		if writeErr := s.writeResult(result); writeErr != nil {
+		code, writeErr := s.writeResult(result)
+		if writeErr != nil {
 			return commandAction{}, writeErr
 		}
+		closing = closing || code == closingCode
 	}
-	return commandAction{synchronizationPoint: true}, nil
+	return commandAction{synchronizationPoint: true, closeConnection: closing}, nil
 }
 
 func (s *commandSession) sizeExceededEvaluation(command string) dataEvaluation {

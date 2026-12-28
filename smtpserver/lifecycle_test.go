@@ -13,13 +13,13 @@ func TestSessionLifecycleResetPrecedesReplacingMail(t *testing.T) {
 	var events []string
 	session := lifecycleTestSession(&events)
 	lifecycle := newSessionLifecycle(session)
-	if err := lifecycle.mail(context.Background(), "first@example.test", nil, nil); err != nil {
+	if _, err := lifecycle.mail(context.Background(), "first@example.test", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := lifecycle.mail(context.Background(), "second@example.test", nil, nil); err != nil {
+	if _, err := lifecycle.mail(context.Background(), "second@example.test", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"mail:first@example.test", "reset:1", "mail:second@example.test"}
+	want := []string{"mail:first@example.test", "reset:new-mail", "mail:second@example.test"}
 	if fmt.Sprint(events) != fmt.Sprint(want) {
 		t.Fatalf("events = %v, want %v", events, want)
 	}
@@ -30,12 +30,12 @@ func TestSessionLifecycleCloseOrderingAndIdempotence(t *testing.T) {
 	t.Run("open transaction", func(t *testing.T) {
 		var events []string
 		lifecycle := newSessionLifecycle(lifecycleTestSession(&events))
-		if err := lifecycle.mail(ctx, "sender@example.test", nil, nil); err != nil {
+		if _, err := lifecycle.mail(ctx, "sender@example.test", nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		lifecycle.close(ctx)
 		lifecycle.close(ctx)
-		want := []string{"mail:sender@example.test", "reset:5", "close"}
+		want := []string{"mail:sender@example.test", "reset:session-end", "close"}
 		if fmt.Sprint(events) != fmt.Sprint(want) {
 			t.Fatalf("events = %v, want %v", events, want)
 		}
@@ -43,12 +43,12 @@ func TestSessionLifecycleCloseOrderingAndIdempotence(t *testing.T) {
 	t.Run("already completed", func(t *testing.T) {
 		var events []string
 		lifecycle := newSessionLifecycle(lifecycleTestSession(&events))
-		if err := lifecycle.mail(ctx, "sender@example.test", nil, nil); err != nil {
+		if _, err := lifecycle.mail(ctx, "sender@example.test", nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		lifecycle.reset(ctx, ResetCompleted)
 		lifecycle.close(ctx)
-		want := []string{"mail:sender@example.test", "reset:2", "close"}
+		want := []string{"mail:sender@example.test", "reset:completed", "close"}
 		if fmt.Sprint(events) != fmt.Sprint(want) {
 			t.Fatalf("events = %v, want %v", events, want)
 		}
@@ -56,16 +56,16 @@ func TestSessionLifecycleCloseOrderingAndIdempotence(t *testing.T) {
 }
 
 func TestSessionLifecycleAllResetReasonsReachBackend(t *testing.T) {
-	for reason := ResetExplicit; reason <= ResetSessionEnd; reason++ {
+	for _, reason := range []ResetReason{ResetExplicit, ResetNewMail, ResetCompleted, ResetFailed, ResetStartTLS, ResetSessionEnd} {
 		var events []string
 		lifecycle := newSessionLifecycle(lifecycleTestSession(&events))
-		if err := lifecycle.mail(context.Background(), "sender@example.test", nil, nil); err != nil {
+		if _, err := lifecycle.mail(context.Background(), "sender@example.test", nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		lifecycle.reset(context.Background(), reason)
-		want := fmt.Sprintf("reset:%d", reason)
+		want := "reset:" + string(reason)
 		if events[len(events)-1] != want {
-			t.Fatalf("reason %d events = %v", reason, events)
+			t.Fatalf("reason %q events = %v", reason, events)
 		}
 	}
 }
@@ -104,14 +104,14 @@ func lifecycleTestSession(events *[]string) *Session {
 		}
 	}
 	return &Session{
-		Mail: func(_ context.Context, reverse string, _ *smtp.MailOptions, _ *MailOptions) error {
+		Mail: func(_ context.Context, reverse string, _ *smtp.MailOptions, _ *MailOptions) (*MailResult, error) {
 			record("mail:" + reverse)
-			return nil
+			return nil, nil
 		},
-		Rcpt: func(context.Context, string, *smtp.RcptOptions, *RcptOptions) error { return nil },
-		Data: func(context.Context, io.Reader, *DataOptions) (smtp.DataResult, error) { return nil, nil },
+		Rcpt: func(context.Context, string, *smtp.RcptOptions, *RcptOptions) (*RcptResult, error) { return nil, nil },
+		Data: func(context.Context, io.Reader, *DataOptions) (*DataResult, error) { return nil, nil },
 		Reset: func(_ context.Context, reason ResetReason, _ *ResetOptions) {
-			record(fmt.Sprintf("reset:%d", reason))
+			record("reset:" + string(reason))
 		},
 		Close: func(context.Context, *CloseOptions) { record("close") },
 	}

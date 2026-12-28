@@ -144,9 +144,9 @@ func TestNewServerRejectsUnreachableSubmissionPolicies(t *testing.T) {
 func validBackend() *Backend {
 	return &Backend{NewSession: func(context.Context, *ConnInfo, *NewSessionOptions) (*Session, error) {
 		return &Session{
-			Mail:  func(context.Context, string, *smtp.MailOptions, *MailOptions) error { return nil },
-			Rcpt:  func(context.Context, string, *smtp.RcptOptions, *RcptOptions) error { return nil },
-			Data:  func(context.Context, io.Reader, *DataOptions) (smtp.DataResult, error) { return nil, nil },
+			Mail:  func(context.Context, string, *smtp.MailOptions, *MailOptions) (*MailResult, error) { return nil, nil },
+			Rcpt:  func(context.Context, string, *smtp.RcptOptions, *RcptOptions) (*RcptResult, error) { return nil, nil },
+			Data:  func(context.Context, io.Reader, *DataOptions) (*DataResult, error) { return nil, nil },
 			Reset: func(context.Context, ResetReason, *ResetOptions) {},
 			Close: func(context.Context, *CloseOptions) {},
 		}, nil

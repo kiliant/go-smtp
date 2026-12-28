@@ -4,10 +4,12 @@ package smtpdeliver
 // SMTP behaviour that the per-task tests did not cover.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -436,6 +438,36 @@ func (c movableDeadline) Deadline() (time.Time, bool) {
 	return time.Now().Add(time.Minute), true
 }
 
+// expireAfter moves the deadline into the past once the client has read reply.
+// The peer cannot do that itself: when it answers, the client may not be waiting
+// for the reply yet, and would then rightly find that its time is up.
+func (c movableDeadline) expireAfter(reply string) func(*Options) {
+	return func(o *Options) {
+		dial := o.Dial
+		o.Dial = func(ctx context.Context, req *DialRequest) (net.Conn, error) {
+			conn, err := dial(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			return replyWatcher{conn, []byte(reply), func() { c.past.Store(true) }}, nil
+		}
+	}
+}
+
+type replyWatcher struct {
+	net.Conn
+	reply []byte
+	seen  func()
+}
+
+func (w replyWatcher) Read(p []byte) (int, error) {
+	n, err := w.Conn.Read(p)
+	if bytes.Contains(p[:n], w.reply) {
+		w.seen()
+	}
+	return n, err
+}
+
 type closeFunc struct {
 	io.Reader
 	onClose func()
@@ -463,11 +495,13 @@ func TestDeadlineAfterTheReply(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := newMovableDeadline()
-			e := newEngine(t, nil)
+			var mutate func(*Options)
 			p1, p2 := newFakePeer(t), newFakePeer(t)
 			if tc.mail != "" {
-				p1.mail = func(string) string { ctx.past.Store(true); return tc.mail }
+				mutate = ctx.expireAfter(tc.mail)
+				p1.mail = func(string) string { return tc.mail }
 			}
+			e := newEngine(t, mutate)
 			p1.data = func(string) string { return tc.final }
 			e.net.add("192.0.2.1", p1)
 			e.net.add("192.0.2.2", p2)
@@ -498,9 +532,10 @@ func TestDeadlineAfterTheReply(t *testing.T) {
 // client refuses to send, the call ended; the recipient did not fail here.
 func TestDeadlineBeforeALocalRefusal(t *testing.T) {
 	ctx := newMovableDeadline()
-	e := newEngine(t, nil)
+	const accepted = "250 2.1.0 sender accepted"
+	e := newEngine(t, ctx.expireAfter(accepted))
 	p := newFakePeer(t)
-	p.mail = func(string) string { ctx.past.Store(true); return "250 ok" }
+	p.mail = func(string) string { return accepted }
 	e.net.add("192.0.2.1", p)
 	e.mx("example.com", 10, "mx1.example.com", "192.0.2.1")
 	res, err := e.d.Deliver(ctx, &Request{

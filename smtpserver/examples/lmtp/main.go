@@ -6,9 +6,11 @@ import (
 	"context"
 	"flag"
 	"io"
+	"log"
 	"net"
 	"os/signal"
 	"syscall"
+	"time"
 
 	smtp "github.com/kiliant/go-smtp"
 	"github.com/kiliant/go-smtp/smtpserver"
@@ -32,23 +34,35 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := server.Serve(ctx, nil); err != nil && ctx.Err() == nil {
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(context.Background(), nil) }()
+	select {
+	case err := <-served:
 		panic(err)
+	case <-ctx.Done():
+	}
+	stop() // a second signal ends the program at once
+	// Serve returns as soon as Shutdown begins. Only Shutdown waits for messages
+	// that are still being transferred.
+	stopping, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := server.Shutdown(stopping, nil); err != nil {
+		log.Print(err)
 	}
 }
 
 func newLMTPSession(context.Context, *smtpserver.ConnInfo, *smtpserver.NewSessionOptions) (*smtpserver.Session, error) {
 	var recipients []string
 	return &smtpserver.Session{
-		Mail: func(context.Context, string, *smtp.MailOptions, *smtpserver.MailOptions) error {
+		Mail: func(context.Context, string, *smtp.MailOptions, *smtpserver.MailOptions) (*smtpserver.MailResult, error) {
 			recipients = nil
-			return nil
+			return nil, nil
 		},
-		Rcpt: func(_ context.Context, recipient string, _ *smtp.RcptOptions, _ *smtpserver.RcptOptions) error {
+		Rcpt: func(_ context.Context, recipient string, _ *smtp.RcptOptions, _ *smtpserver.RcptOptions) (*smtpserver.RcptResult, error) {
 			recipients = append(recipients, recipient)
-			return nil
+			return nil, nil
 		},
-		Data: func(_ context.Context, message io.Reader, _ *smtpserver.DataOptions) (smtp.DataResult, error) {
+		Data: func(_ context.Context, message io.Reader, _ *smtpserver.DataOptions) (*smtpserver.DataResult, error) {
 			if _, err := io.Copy(io.Discard, message); err != nil {
 				return nil, err
 			}
@@ -62,7 +76,7 @@ func newLMTPSession(context.Context, *smtpserver.ConnInfo, *smtpserver.NewSessio
 					Text:      "delivered",
 				}
 			}
-			return result, nil
+			return &smtpserver.DataResult{Recipients: result}, nil
 		},
 		Reset: func(context.Context, smtpserver.ResetReason, *smtpserver.ResetOptions) {
 			recipients = nil

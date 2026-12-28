@@ -2,14 +2,19 @@
 
 **Agent:** server-core + api-guardian · **Milestone:** M8 · **Depends on:** T23
 
-**Owns:** `smtpserver/{backend,session}.go`, the callback call sites in
-`smtpserver/cmd_*.go` and `smtpserver/ext_atrn.go`, `smtpserver/{memory,backendtest,examples}/**`,
+**Owns:** `smtpserver/{backend,session,result,lifecycle}.go`, the callback call
+sites in `smtpserver/cmd_*.go`, `smtpserver/ext_atrn.go` and
+`smtpserver/floor_extensions.go`, the value checks in
+`smtpserver/ext_params.go`, `smtpserver/{loop,config,server,connections,ext_capabilities}.go`
+for the points under "Added by the review",
+`smtpserver/{memory,backendtest,examples}/**`,
 the `[Unreleased]` section of `smtpserver/CHANGELOG.md`, and the matching
 paragraphs of `docs/SERVER-DESIGN.md` §2. Does not depend on M7 and may run in
 parallel with it.
 
-**Status: proposed.** This changes the backend contract in the approved
-`docs/SERVER-DESIGN.md`. It needs the human's approval before any code.
+**Status: approved by the human on 2026-12-26**, as revision 5 of
+`docs/SERVER-DESIGN.md`. The `NewServer(nil)` exception below is not part of
+that approval and is still open.
 
 `smtpserver` is v0.x so that the contract can still change (`API-STABILITY.md`,
 "Exception: `smtpserver` outside the v1 promise"). This task uses that freedom
@@ -17,9 +22,9 @@ once, for everything that would be breaking after v1.
 
 ## The problem
 
-`Data`, `Authenticate`, `ChallengeResponse`, `SCRAMCredentials` and `ATRN`
-return result structs, so a new RFC adds a field. The other callbacks return
-`error` or a bare string, and nothing can be added to those. Some of them cannot
+`Authenticate`, `ChallengeResponse`, `SCRAMCredentials` and `ATRN` return result
+structs, so a new RFC adds a field. `Data` returns a slice, and the other
+callbacks return `error` or a bare string, and nothing can be added to those. Some of them cannot
 even express what is already standardised:
 
 | Callback today | What it cannot say | Source |
@@ -35,6 +40,7 @@ even express what is already standardised:
 Every callback whose return value decides a reply returns `(*XxxResult, error)`:
 
 ```go
+Data   func(ctx context.Context, r io.Reader, opts *DataOptions) (*DataResult, error)
 Mail   func(ctx context.Context, reversePath string, params *smtp.MailOptions, opts *MailOptions) (*MailResult, error)
 Rcpt   func(ctx context.Context, forwardPath string, params *smtp.RcptOptions, opts *RcptOptions) (*RcptResult, error)
 Verify func(ctx context.Context, address string, opts *VerifyOptions) (*VerifyResult, error)
@@ -49,12 +55,19 @@ ETRN   func(ctx context.Context, domain string, opts *ETRNOptions) (*ETRNResult,
   All results share one type for it.
 - The framework checks that reply before writing it: the code must be 2yz, and
   no line may contain CR, LF or NUL. A violation is a backend defect. It goes to
-  `ErrorLog`, and the peer gets the existing 451.
+  `ErrorLog`, and the peer gets the default success reply. (The first version of
+  this spec said 451. The backend has accepted the command by then, so a 451
+  would make the peer send again what is delivered anyway, and an LMTP backend
+  would return one result too many. Only a 4yz or 5yz code is answered 451,
+  because the backend meant to refuse.)
 - A refusal stays an `*smtp.Error`. No result type carries one, except
   `AuthResult.Failure`, whose reason is documented.
 - `RcptOptions.SuccessLines` is removed; `RcptResult` replaces it.
 - `ResetReason` becomes string-backed, like `Mode`. A `uint8` prints as a bare
   number, and a reason a backend does not know cannot be reported usefully.
+- Every exported struct gets a blank `[0]func()` field, so that `==` does not
+  accept it. A comparable struct cannot gain a slice, map or function field
+  without a break. The review of `smtpdeliver` (T31) found this.
 
 `Reset`, `Close` and `CommitAuth` keep returning nothing. They report events and
 decide no reply; `docs/SERVER-DESIGN.md` §2 gives the reasons.
@@ -68,6 +81,16 @@ policy: the name the client gave in `EHLO`/`HELO`/`LHLO`, as a function on
 this needs a written exception approved by the human before v1, like the one for
 `smtpdeliver.New`. The alternative, moving both into parameters, breaks the rule
 that options go in structs.
+
+## Added by the review
+
+api-guardian's review of the complete surface (2026-12-26) required more that
+cannot be changed after v1. `docs/SERVER-DESIGN.md`, revision 5, points 7 to 13,
+describes it: `Data` returns a struct, refusals are always answered, 421 closes
+the connection, `Session` is read once, `VRFY` and `EXPN` split off `SMTPUTF8`,
+unknown `AUTH` mechanisms are refused, and `Shutdown` lets running commands
+finish. Two fixes came with it: idle connections get 421 on shutdown, and `ETRN`
+is advertised.
 
 ## Before the freeze, ask again
 

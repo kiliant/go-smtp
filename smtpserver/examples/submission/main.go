@@ -6,9 +6,11 @@ import (
 	"context"
 	"crypto/tls"
 	"flag"
+	"log"
 	"net"
 	"os/signal"
 	"syscall"
+	"time"
 
 	smtp "github.com/kiliant/go-smtp"
 	"github.com/kiliant/go-smtp/smtpserver"
@@ -56,8 +58,20 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := server.Serve(ctx, nil); err != nil && ctx.Err() == nil {
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(context.Background(), nil) }()
+	select {
+	case err := <-served:
 		panic(err)
+	case <-ctx.Done():
+	}
+	stop() // a second signal ends the program at once
+	// Serve returns as soon as Shutdown begins. Only Shutdown waits for messages
+	// that are still being transferred.
+	stopping, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := server.Shutdown(stopping, nil); err != nil {
+		log.Print(err)
 	}
 }
 

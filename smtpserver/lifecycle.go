@@ -27,15 +27,16 @@ func (l *sessionLifecycle) mail(
 	reversePath string,
 	params *smtp.MailOptions,
 	opts *MailOptions,
-) error {
+) (*MailResult, error) {
 	if l.transactionOpen {
 		l.reset(ctx, ResetNewMail)
 	}
-	if err := l.session.Mail(ctx, reversePath, params, opts); err != nil {
-		return err
+	result, err := l.session.Mail(ctx, reversePath, params, opts)
+	if err != nil {
+		return nil, err
 	}
 	l.transactionOpen = true
-	return nil
+	return result, nil
 }
 
 func (l *sessionLifecycle) attachSpool(spool *spool) {

@@ -63,12 +63,12 @@ func profileBackend(base *smtpserver.Backend, observer *parameterObserver) *smtp
 			session.Limits = &limits
 
 			mail := session.Mail
-			session.Mail = func(ctx context.Context, reversePath string, params *smtp.MailOptions, opts *smtpserver.MailOptions) error {
+			session.Mail = func(ctx context.Context, reversePath string, params *smtp.MailOptions, opts *smtpserver.MailOptions) (*smtpserver.MailResult, error) {
 				observer.recordMail(params)
 				return mail(ctx, reversePath, params, opts)
 			}
 			rcpt := session.Rcpt
-			session.Rcpt = func(ctx context.Context, forwardPath string, params *smtp.RcptOptions, opts *smtpserver.RcptOptions) error {
+			session.Rcpt = func(ctx context.Context, forwardPath string, params *smtp.RcptOptions, opts *smtpserver.RcptOptions) (*smtpserver.RcptResult, error) {
 				observer.recordRcpt(params)
 				return rcpt(ctx, forwardPath, params, opts)
 			}

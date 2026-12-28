@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/kiliant/go-smtp"
 )
 
 func TestAggregateSpoolExhaustionConsumesChunkAndReturns452(t *testing.T) {
@@ -82,7 +80,7 @@ func TestBackendPanicReleasesSpoolFileAndSession(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		session.Data = func(context.Context, io.Reader, *DataOptions) (smtp.DataResult, error) {
+		session.Data = func(context.Context, io.Reader, *DataOptions) (*DataResult, error) {
 			panic("T22 backend panic")
 		}
 		return session, nil

@@ -1,7 +1,9 @@
 # Server framework — design
 
-**Status: APPROVED, revision 4.** Approved by the human 2026-08-04 after three
-review rounds.
+**Status: APPROVED, revision 5.** Revision 4 was approved by the human on
+2026-08-04 after three review rounds. Revision 5 changes the callback results
+and was approved on 2026-12-26 together with
+[T32](tasks/T32-server-contract-freeze.md).
 
 `smtpserver` **implementation** remains gated on the v1.0 tag — that was always a
 separate condition from design approval, and it is unchanged (`ROADMAP.md` M6).
@@ -29,6 +31,63 @@ T16 and T17 may proceed per the dependency graph.
 Every section is approved. The architecture was settled at revision 2 and did not
 change after it; revisions 3 and 4 completed contracts at the three boundaries
 where SMTP stops being simple — BDAT, AUTH, and transaction teardown.
+
+### Revision 5 (2026-12-26) — what changed and why
+
+The last breaking changes before `smtpserver` v1. Everything else that growth
+needs can be added later.
+
+1. **Callbacks that decide a reply return a result struct.** `Mail`, `Rcpt`,
+   `Verify`, `Expand`, `Help` and `ETRN` returned an `error` or bare text.
+   Nothing can be added to those, and some standard replies could not be sent at
+   all: 251 for `RCPT`, 251 and 252 for `VRFY`, 251 to 253 for `ETRN`. An empty
+   `VRFY` answer went out as 250, which RFC 5321 §3.5.3 forbids for an address
+   that was not verified. A nil result sends the default reply, which is 252 for
+   `VRFY` and `EXPN`.
+2. **An unusable success reply is replaced by the default**, and reported to
+   `ErrorLog`. The backend's nil error already accepted the command. Answering
+   451 instead would leave the peer believing in a refusal: it would send the
+   message again to a recipient who gets it anyway, and in LMTP the backend
+   would return one result more than the peer expects. A 4yz or 5yz code is the
+   exception and is answered 451: the backend meant to refuse, and accepting for
+   it could deliver, say, to the new owner of an address (RFC 7293).
+3. **`RcptOptions.SuccessLines` is gone.** It was an options struct used as an
+   output; `RcptResult.Reply` replaces it.
+4. **`ResetReason` is string-backed**, so a backend can log a reason that is
+   newer than itself.
+5. **`ConnInfo.HelloName`** gives the name from the latest `HELO`, `EHLO` or
+   `LHLO`. It is a function, like `TLSState`, because the value changes.
+6. **No exported struct is comparable.** One that is could never gain a slice,
+   map or function field.
+
+The api-guardian review of the complete surface added the following. The human
+approved them, together with the 451 rule in point 2, later on 2026-12-26.
+
+7. **`Session.Data` returns `(*DataResult, error)`**, a struct holding the
+   `smtp.DataResult` slice of §2b. A slice of recipient results has no place for
+   anything about the message as a whole. A nil result stays a defect here.
+8. **A refusal is always answered.** Text with several lines, the form
+   `smtpclient` returns, used to end the connection without a reply, and so did a
+   code outside the RFC 5321 grammar. Now each line is sent, characters a reply
+   may not contain become `?`, and a code that is no refusal becomes 451. UTF-8
+   is sent where RFC 6531 §3.7.4 permits it. Where a 251 or 551 would need it
+   without permission, the reply becomes 250 or 550 without the address. The
+   cause in `smtp.Error.Err` goes to `ErrorLog`.
+9. **421 from a backend closes the connection** after the reply, as RFC 5321
+   defines it. It is the only way for a backend to end a session.
+10. **`Session` is read once**, when `NewSession` returns. Before, it depended on
+    `Limits` whether a later change took effect.
+11. **`VRFY` and `EXPN` split off `SMTPUTF8`** (RFC 6531 §3.7.4.2) and pass it in
+    their options. A result with UTF-8 is answered 252 2.6.8 without it.
+12. **`NewServer` refuses unknown `AUTH` mechanism names.** Allowing one later is
+    additive; refusing one later is not.
+13. **`Shutdown` lets running commands finish** until its context expires. §4 used
+    to promise this in one place and immediate cancellation in another. Immediate
+    cancellation answered 451 for messages that were already stored or passed on,
+    so the peer sent them again. Backends rely on the default, so it cannot change
+    after v1; another mode could be added to `ShutdownOptions`. `Shutdown` may be
+    called again; every call waits with its own context, and the first to expire
+    ends the connections.
 
 ### Revision 4 (2026-08-04) — what changed and why
 
@@ -529,11 +588,11 @@ type Session struct {
 	// Mail is REQUIRED. reversePath is the parsed reverse-path with angle
 	// brackets removed and any source route already discarded; the empty
 	// string is the null reverse-path <>.
-	Mail func(ctx context.Context, reversePath string, params *smtp.MailOptions, opts *MailOptions) error
+	Mail func(ctx context.Context, reversePath string, params *smtp.MailOptions, opts *MailOptions) (*MailResult, error)
 
 	// Rcpt is REQUIRED. Returning an *smtp.Error rejects this recipient
 	// only; the transaction continues and earlier recipients stay accepted.
-	Rcpt func(ctx context.Context, forwardPath string, params *smtp.RcptOptions, opts *RcptOptions) error
+	Rcpt func(ctx context.Context, forwardPath string, params *smtp.RcptOptions, opts *RcptOptions) (*RcptResult, error)
 
 	// Data is REQUIRED. r yields the complete message content with
 	// transparency already removed and with the framing difference between
@@ -547,7 +606,7 @@ type Session struct {
 	//
 	// The result cardinality is exact and mode-dependent; see §2b. It is
 	// never collapsed, summarised or reordered by the framework.
-	Data func(ctx context.Context, r io.Reader, opts *DataOptions) (smtp.DataResult, error)
+	Data func(ctx context.Context, r io.Reader, opts *DataOptions) (*DataResult, error)
 
 	// Reset is REQUIRED. It releases whatever transaction state Mail and
 	// Rcpt allocated, and is called on EVERY path that abandons or
@@ -606,14 +665,27 @@ type Session struct {
 
 	// --- optional operations, one field each ---
 
-	Verify func(ctx context.Context, address string, opts *VerifyOptions) (string, error)
-	Expand func(ctx context.Context, list string, opts *ExpandOptions) ([]string, error)
-	Help   func(ctx context.Context, topic string, opts *HelpOptions) (string, error)
-	ETRN   func(ctx context.Context, domain string, opts *ETRNOptions) error
+	Verify func(ctx context.Context, address string, opts *VerifyOptions) (*VerifyResult, error)
+	Expand func(ctx context.Context, list string, opts *ExpandOptions) (*ExpandResult, error)
+	Help   func(ctx context.Context, topic string, opts *HelpOptions) (*HelpResult, error)
+	ETRN   func(ctx context.Context, domain string, opts *ETRNOptions) (*ETRNResult, error)
+
+	_ struct{}
+}
+
+// Every result above carries one of these. A nil result, or a nil Reply,
+// sends the framework's default. A refusal is an *smtp.Error, never a Reply.
+type SuccessReply struct {
+	Code     int               // 2yz
+	Enhanced smtp.EnhancedCode // class 2; zero sends none
+	Lines    []string          // at least one, without CR, LF or NUL
 
 	_ struct{}
 }
 ```
+
+`Reset`, `Close` and `CommitAuth` return nothing. They report events and decide
+no reply.
 
 One required field on `Backend`, five on `Session`. Everything else is
 nil-means-unadvertised.
@@ -956,6 +1028,9 @@ statement, and revision 2 conflated them: the check is `len(result) == 1` in SMT
 mode and `len(result) == N` in LMTP mode, evaluated against the mode, not against
 zero.
 
+Since revision 5 the slice sits in `smtpserver.DataResult.Recipients`; the rules
+above are about that slice.
+
 A backend that wants to reject the message says so *in* the `DataResult`, with a
 `5xx` and an enhanced code. `error` is not a rejection channel.
 
@@ -970,15 +1045,15 @@ quota — and the framework cannot drop what it does not own.
 **`Reset` is required, and it runs on every path that ends a transaction:**
 
 ```go
-type ResetReason uint8
+type ResetReason string
 
 const (
-	ResetExplicit  ResetReason = iota // RSET
-	ResetNewMail                      // MAIL replacing an open transaction
-	ResetCompleted                    // DATA or BDAT LAST completed, result delivered
-	ResetFailed                       // DATA or BDAT failed, including the poisoned state
-	ResetStartTLS                     // RFC 3207 §4.2 state discard
-	ResetSessionEnd                   // QUIT, disconnect, timeout, shutdown, panic
+	ResetExplicit   ResetReason = "explicit"    // RSET
+	ResetNewMail    ResetReason = "new-mail"    // MAIL replacing an open transaction
+	ResetCompleted  ResetReason = "completed"   // DATA or BDAT LAST completed, result delivered
+	ResetFailed     ResetReason = "failed"      // DATA or BDAT failed, including the poisoned state
+	ResetStartTLS   ResetReason = "starttls"    // RFC 3207 §4.2 state discard
+	ResetSessionEnd ResetReason = "session-end" // QUIT, disconnect, timeout, shutdown, panic
 )
 ```
 
@@ -1486,7 +1561,7 @@ The honest contract, which is what the framework provides:
 | Signal | Promise |
 |---|---|
 | **per-command deadline** | every backend call receives a `ctx` with a deadline derived from the stage timeout. This is the bound that actually holds |
-| **server shutdown** | cancels immediately and unconditionally. The framework owns this signal and does not need the socket to observe it |
+| **server shutdown** | a running handler may finish. Its context is cancelled when the context of `Shutdown` expires, or when the context of `Serve` is cancelled. The framework owns this signal and does not need the socket to observe it |
 | **peer disconnect** | **best-effort.** Detected at the next network operation — writing the reply, or the next read. A backend blocked without I/O learns about it when it returns |
 
 The alternative — a separate read pump, or a platform-specific connection watcher
@@ -1505,11 +1580,12 @@ SMTP has no command abort, so cancelling an in-flight command poisons the
 connection — the same rule as the client, in reverse. The framework closes rather
 than attempting to resynchronise.
 
-Graceful shutdown sends `421` at the next protocol-legal point and closes. A
-`421` mid-`DATA` is legal and is the correct answer to a shutdown during a large
-message; the framework must not wait for a 200 MiB upload to finish before
-exiting. `Server.Shutdown(ctx)` mirrors `net/http`: stop accepting, let in-flight
-transactions finish until `ctx` expires, then force-close.
+Graceful shutdown sends `421` at the next protocol-legal point and closes.
+`Server.Shutdown(ctx)` mirrors `net/http`: stop accepting, let running commands
+finish until `ctx` expires, then cancel their handlers and force-close. A
+connection between two commands ends at once, also inside a transaction, because
+the peer has not been promised anything yet. A 200 MiB upload is waited for no
+longer than `ctx` allows.
 
 ---
 

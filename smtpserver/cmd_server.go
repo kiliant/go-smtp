@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -18,11 +19,23 @@ import (
 // ServeOptions configures one RFC 5321 SMTP or RFC 2033 LMTP call to
 // Server.Serve. Nil means defaults.
 // Callers constructing a ServeOptions literal must use keyed fields.
-type ServeOptions struct{ _ struct{} }
+type ServeOptions struct {
+	_ struct{}
+	_ notComparable
+}
 
 // Serve accepts connections from the listener supplied to NewServer and
 // serves RFC 5321 SMTP or RFC 2033 LMTP until ctx is cancelled, the listener
 // is closed, or an accept fails. Only one Serve call may run for a Server.
+//
+// Cancelling ctx also cancels the contexts of the handlers that are running. Use
+// Shutdown to let them finish. A handler that is waiting for the peer to send
+// more of a message does not notice this: it goes on until the timeout of the
+// command, or until Shutdown closes the connection.
+//
+// Serve does not wait for the connections it accepted. It returns nil as soon as
+// Shutdown has closed the listener, while handlers may still be storing a
+// message. A program must not exit then, but wait until Shutdown has returned.
 func (s *Server) Serve(ctx context.Context, opts *ServeOptions) error {
 	_ = opts
 	if ctx == nil {
@@ -58,13 +71,14 @@ func (s *Server) Serve(ctx context.Context, opts *ServeOptions) error {
 		}
 		connectionCtx, cancel := context.WithCancel(ctx)
 		source := connectionSourceForAddr(conn.RemoteAddr())
-		if !s.connections.register(conn, cancel, source) {
+		running, stop := context.WithCancel(connectionCtx)
+		if !s.connections.register(conn, stop, cancel, source) {
 			cancel()
 			writeConnectionLimit(conn)
 			_ = conn.Close()
 			continue
 		}
-		go s.serveConnection(connectionCtx, cancel, conn)
+		go s.serveConnection(connectionCtx, running, cancel, conn)
 	}
 }
 
@@ -106,7 +120,29 @@ func (s *connectionTLSState) get() *tls.ConnectionState {
 	return &copy
 }
 
-func (s *Server) serveConnection(ctx context.Context, cancel context.CancelFunc, raw net.Conn) {
+// connectionHello holds the greeting name that ConnInfo exposes. Backend code
+// may read it from any goroutine, so it does not share protocolState's copy.
+type connectionHello struct {
+	mu   sync.Mutex
+	name string
+}
+
+func (h *connectionHello) set(name string) {
+	h.mu.Lock()
+	h.name = name
+	h.mu.Unlock()
+}
+
+func (h *connectionHello) get() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.name
+}
+
+// serveConnection runs handlers with ctx. The context running, derived from it,
+// ends with Shutdown: it covers everything that no message depends on, which is
+// the connection setup and the wait for the next command.
+func (s *Server) serveConnection(ctx, running context.Context, cancel context.CancelFunc, raw net.Conn) {
 	defer cancel()
 	defer s.connections.unregister(raw)
 	defer raw.Close()
@@ -114,7 +150,7 @@ func (s *Server) serveConnection(ctx context.Context, cancel context.CancelFunc,
 	transport := raw
 	tlsState := &connectionTLSState{}
 	if s.implicitTLS {
-		handshakeCtx, stop := context.WithTimeout(ctx, s.timeouts.command)
+		handshakeCtx, stop := context.WithTimeout(running, s.timeouts.command)
 		conn, err := handshakeTLS(handshakeCtx, raw, s.tlsConfig, nil, nil)
 		stop()
 		if err != nil {
@@ -125,22 +161,24 @@ func (s *Server) serveConnection(ctx context.Context, cancel context.CancelFunc,
 		tlsState.set(conn.ConnectionState())
 	}
 
+	hello := &connectionHello{}
 	connInfo := &ConnInfo{
 		Mode:       publicMode(s.mode),
 		LocalAddr:  raw.LocalAddr(),
 		RemoteAddr: raw.RemoteAddr(),
 		TLSState:   tlsState.get,
+		HelloName:  hello.get,
 	}
-	commandCtx, stop := context.WithTimeout(ctx, s.timeouts.command)
+	commandCtx, stop := context.WithTimeout(running, s.timeouts.command)
 	backendSession, err := s.backend.NewSession(commandCtx, connInfo, nil)
 	stop()
 	if err != nil {
-		s.writeGreetingError(transport, err)
+		s.writeGreetingError(transport, err, connInfo)
 		return
 	}
 	if err := validateSession(backendSession); err != nil {
 		s.reportError(err, connInfo)
-		s.writeGreetingError(transport, &smtp.Error{Code: 421, Text: "Service not available"})
+		s.writeGreetingError(transport, &smtp.Error{Code: 421, Text: "Service not available"}, connInfo)
 		if backendSession != nil && backendSession.Close != nil {
 			cleanupCtx, cleanupStop := context.WithTimeout(context.Background(), s.timeouts.command)
 			backendSession.Close(cleanupCtx, nil)
@@ -151,14 +189,14 @@ func (s *Server) serveConnection(ctx context.Context, cancel context.CancelFunc,
 	if s.requireAuth && !s.authReachable(backendSession, tlsState) {
 		contractErr := fmt.Errorf("%w: RequireAuth has no compatible Session verifier", errBackendAuthContract)
 		s.reportError(contractErr, connInfo)
-		s.writeGreetingError(transport, &smtp.Error{Code: 421, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 3, Detail: 0}, Text: "Service not available"})
+		s.writeGreetingError(transport, &smtp.Error{Code: 421, Enhanced: smtp.EnhancedCode{Class: 4, Subject: 3, Detail: 0}, Text: "Service not available"}, connInfo)
 		cleanupCtx, cleanupStop := context.WithTimeout(context.Background(), s.timeouts.command)
 		backendSession.Close(cleanupCtx, nil)
 		cleanupStop()
 		return
 	}
 
-	connection := newCommandSession(s, ctx, raw, transport, tlsState, connInfo, backendSession)
+	connection := newCommandSession(s, ctx, raw, transport, tlsState, hello, connInfo, backendSession)
 	defer connection.close()
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -173,15 +211,22 @@ func (s *Server) serveConnection(ctx context.Context, cancel context.CancelFunc,
 		s.reportError(err, connInfo)
 		return
 	}
-	if err := connection.loop.run(ctx); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, net.ErrClosed) {
+	if err := connection.loop.run(running); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, net.ErrClosed) {
 		s.reportError(err, connInfo)
 	}
 }
 
-func (s *Server) writeGreetingError(conn net.Conn, err error) {
-	reply := errorReply("greeting", err, 421, "Service not available")
+// farewellTimeout bounds a last reply before the connection is closed. The peer
+// may no longer be reading.
+const farewellTimeout = 5 * time.Second
+
+func (s *Server) writeGreetingError(conn net.Conn, err error, info *ConnInfo) {
+	reply, cause := errorReply("greeting", err, 421, "Service not available", false)
+	if cause != nil {
+		s.reportError(fmt.Errorf("smtpserver: new session: %w", cause), info)
+	}
 	reply.context = smtpwire.ReplyContextGreeting
-	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_ = conn.SetWriteDeadline(time.Now().Add(farewellTimeout))
 	_ = encodeWireReply(conn, reply)
 }
 
@@ -199,20 +244,22 @@ func publicMode(mode listenerMode) Mode {
 	return ModeSMTP
 }
 
-func newCommandSession(server *Server, ctx context.Context, raw, transport net.Conn, tlsState *connectionTLSState, info *ConnInfo, backend *Session) *commandSession {
+func newCommandSession(server *Server, ctx context.Context, raw, transport net.Conn, tlsState *connectionTLSState, hello *connectionHello, info *ConnInfo, backend *Session) *commandSession {
 	reader := smtpwire.NewLineReader(transport)
 	writer := bufio.NewWriter(transport)
 	effectiveMaxTransactions := server.maxTransactions
-	effectiveBackend := backend
+	// The copy keeps later changes by the backend from taking effect halfway and
+	// unchecked.
+	backendCopy := *backend
+	backendCopy.ParameterExtensions = slices.Clone(backend.ParameterExtensions)
+	effectiveBackend := &backendCopy
 	if backend.Limits != nil {
-		backendCopy := *backend
 		limitsCopy := *backend.Limits
 		if limitsCopy.MailMax != 0 && int(limitsCopy.MailMax) < effectiveMaxTransactions {
 			effectiveMaxTransactions = int(limitsCopy.MailMax)
 		}
 		limitsCopy.MailMax = uint32(effectiveMaxTransactions)
 		backendCopy.Limits = &limitsCopy
-		effectiveBackend = &backendCopy
 	}
 	session := &commandSession{
 		server:          server,
@@ -220,6 +267,7 @@ func newCommandSession(server *Server, ctx context.Context, raw, transport net.C
 		raw:             raw,
 		transport:       transport,
 		tlsState:        tlsState,
+		hello:           hello,
 		info:            info,
 		backend:         effectiveBackend,
 		lifecycle:       newSessionLifecycle(effectiveBackend),
@@ -239,6 +287,10 @@ func newCommandSession(server *Server, ctx context.Context, raw, transport net.C
 		readDeadline: func() time.Time { return session.deadline(server.timeouts.command) },
 		execute:      session.execute,
 		readError:    session.handleCommandReadError,
+		interrupt: func() {
+			_ = session.transport.SetReadDeadline(time.Unix(1, 0))
+		},
+		announceClose: session.announceClose,
 	}
 	return session
 }

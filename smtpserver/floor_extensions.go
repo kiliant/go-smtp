@@ -160,6 +160,7 @@ func (s *commandSession) handleSTARTTLS(command smtpwire.Command) (commandAction
 	}
 	state := tlsConn.ConnectionState()
 	s.tlsState.set(state)
+	s.hello.set("")
 	resetCtx, resetCancel := s.commandContext(s.server.timeouts.command)
 	s.lifecycle.reset(resetCtx, ResetStartTLS)
 	resetCancel()

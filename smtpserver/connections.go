@@ -9,7 +9,8 @@ import (
 
 type activeConnection struct {
 	conn   net.Conn
-	cancel context.CancelFunc
+	stop   context.CancelFunc // no further command
+	cancel context.CancelFunc // abandon the command that is running
 	source connectionSource
 }
 
@@ -50,7 +51,7 @@ func newConnectionRegistry(maximum, maximumPerSource int) *connectionRegistry {
 	}
 }
 
-func (r *connectionRegistry) register(conn net.Conn, cancel context.CancelFunc, source connectionSource) bool {
+func (r *connectionRegistry) register(conn net.Conn, stop, cancel context.CancelFunc, source connectionSource) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.accepting || (r.max > 0 && len(r.active) >= r.max) || r.bySource[source] >= r.maxSource {
@@ -59,7 +60,7 @@ func (r *connectionRegistry) register(conn net.Conn, cancel context.CancelFunc, 
 	if _, exists := r.active[conn]; exists {
 		return false
 	}
-	r.active[conn] = activeConnection{conn: conn, cancel: cancel, source: source}
+	r.active[conn] = activeConnection{conn: conn, stop: stop, cancel: cancel, source: source}
 	r.bySource[source]++
 	r.wait.Add(1)
 	return true
@@ -132,9 +133,9 @@ func canonicalIPConnectionSource(address netip.Addr) connectionSource {
 	return connectionSource{kind: connectionSourceIP, value: address.String()}
 }
 
-// shutdown prevents later registration and cancels every connection context
-// immediately. It then waits for handlers to reach a protocol-legal exit until
-// ctx expires, at which point it force-closes the remaining transports.
+// shutdown prevents later registration and stops every connection after its
+// current command. When ctx expires first, it cancels the handlers and closes the
+// transports. It may be called repeatedly and concurrently.
 func (r *connectionRegistry) shutdown(ctx context.Context) error {
 	r.mu.Lock()
 	r.accepting = false
@@ -144,7 +145,7 @@ func (r *connectionRegistry) shutdown(ctx context.Context) error {
 	}
 	r.mu.Unlock()
 	for _, connection := range connections {
-		connection.cancel()
+		connection.stop()
 	}
 
 	done := make(chan struct{})
@@ -156,19 +157,24 @@ func (r *connectionRegistry) shutdown(ctx context.Context) error {
 	case <-done:
 		return nil
 	case <-ctx.Done():
-		r.closeAll()
+		if r.closeAll() == 0 {
+			return nil
+		}
 		return ctx.Err()
 	}
 }
 
-func (r *connectionRegistry) closeAll() {
+// closeAll returns the number of connections that were still active.
+func (r *connectionRegistry) closeAll() int {
 	r.mu.Lock()
-	connections := make([]net.Conn, 0, len(r.active))
-	for conn := range r.active {
-		connections = append(connections, conn)
+	connections := make([]activeConnection, 0, len(r.active))
+	for _, connection := range r.active {
+		connections = append(connections, connection)
 	}
 	r.mu.Unlock()
-	for _, conn := range connections {
-		_ = conn.Close()
+	for _, connection := range connections {
+		connection.cancel()
+		_ = connection.conn.Close()
 	}
+	return len(connections)
 }
