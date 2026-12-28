@@ -7,6 +7,8 @@
 more specific path beats T11's `**/*_fuzz_test.go`, as BOARD.md's precedence
 rule states. Also owns `interop/delivery/**`, which beats T06's `interop/**` the
 same way. Appends cases to `fakeresolver_test.go` and `fakepeer_test.go`.
+`hardening_test.go` holds the adversarial cases. T26–T29 are merged when this
+task runs, so it also fixes in `smtpdeliver/**` what its tests find.
 
 This is work package D06 of `docs/DELIVERY-DESIGN.md` §11. T26–T29 already wrote
 their unit, table and mutation tests. This task adds the **hostile** inputs and

@@ -133,8 +133,8 @@ Extensions that add `MAIL`/`RCPT` parameters influencing handling.
     the one precondition a client speaking to a caller-supplied endpoint can
     observe locally; the client rejects the parameter over a cleartext session.
     The remaining §2 preconditions concern the *next* hop and are transport
-    policy, which `docs/ARCHITECTURE.md` defers to the post-v1.0 delivery
-    layer. Note that RFC 8689 imposes no constraint coupling `REQUIRETLS` to
+    policy, which `docs/ARCHITECTURE.md` assigns to the delivery layer,
+    `smtpdeliver`. Note that RFC 8689 imposes no constraint coupling `REQUIRETLS` to
     DSN `NOTIFY=` — the word does not appear in the document. Its only
     DSN text is §5, which binds the server *generating* a bounce (`RET=HDRS`
     in place of `RET=FULL`), not the original sender. An earlier audit note
@@ -238,6 +238,19 @@ the extension accessor. Deferred means "we do not implement the command", never
     BDAT is unaffected: `CopyBDATChunk` has no transparency layer, so
     BINARYMIME content stays byte-exact.
 
+## Delivery layer (`smtpdeliver`)
+
+Which host to contact, and under which transport policy. None of this is in the
+core client. Decisions and their RFC sections are in `DELIVERY-DESIGN.md`.
+
+| Item | RFC | Status | Package |
+|---|---|---|---|
+| MX resolution, implicit MX, multi-address attempts, loop elimination | 5321 §5 | done | `smtpdeliver` |
+| Null MX | 7505 | done | `smtpdeliver` |
+| MTA-STS, sending side | 8461 | done | `smtpdeliver` |
+| DANE for SMTP | 7672, 6698 | done, needs a DNSSEC-validating `Resolver` from the caller | `smtpdeliver` |
+| REQUIRETLS across MX hosts | 8689 §4.2.1 | done | `smtpdeliver` |
+
 ## Explicitly out of scope for the core client
 
 Tracked here so nobody re-litigates them mid-task. See `ARCHITECTURE.md` and
@@ -245,10 +258,10 @@ Tracked here so nobody re-litigates them mid-task. See `ARCHITECTURE.md` and
 
 | Item | RFC | Where it goes |
 |---|---|---|
-| MTA-STS | 8461 | `smtpdeliver`, post-v1.0 |
-| DANE for SMTP | 7672 | `smtpdeliver`, post-v1.0, via a caller-supplied DNSSEC-aware resolver |
+| MTA-STS | 8461 | `smtpdeliver` |
+| DANE for SMTP | 7672 | `smtpdeliver`, via a caller-supplied DNSSEC-aware resolver |
 | SMTP TLS Reporting | 8460 | out of scope |
-| MX resolution / multi-address attempts | 5321 §5 | `smtpdeliver`, post-v1.0 |
+| MX resolution / multi-address attempts | 5321 §5 | `smtpdeliver` |
 | DKIM / ARC signing | 6376, 8617 | out of scope — use a dedicated library |
 | MIME composition | 2045–2049, 5322 | out of scope — the client transmits what it is given |
 

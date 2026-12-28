@@ -9,6 +9,13 @@ outcomes rather than repeating commit messages.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-26
+
+This release adds `smtpdeliver`, a package that delivers a message to the mail
+servers of its recipients' domains, and fixes several ways in which `smtpclient`
+could deliver a message twice or only in part. Nothing in the exported API of
+v1.1.0 changes.
+
 ### Added
 
 - **Exported API:** added `smtpclient.ErrFinalStatusUnknown`. It is wrapped
@@ -18,6 +25,19 @@ outcomes rather than repeating commit messages.
   caller can tell a possibly accepted message from one that certainly failed
   and avoid duplicate deliveries on retry. The original cause stays reachable
   through `errors.Is` and `errors.As`.
+- **Exported API: new package `smtpdeliver`.** `Deliverer.Deliver` makes one
+  delivery attempt for a message and returns one outcome per recipient:
+  delivered, temporary failure, permanent failure, not attempted, or
+  indeterminate when the server may have accepted the message. It covers:
+  - MX routing with failover over all addresses, null MX (RFC 7505) and
+    detection of an MX that points back at the sender (RFC 5321 §5);
+  - MTA-STS (RFC 8461), with a policy cache the caller can make durable;
+  - DANE (RFC 7672) through a DNSSEC-validating resolver the caller supplies;
+  - REQUIRETLS (RFC 8689) across all MX hosts of a domain.
+
+  A recipient whose message may have been accepted is never offered to another
+  server. The package has no queue, no retry schedule and no bounce messages.
+  It is covered by the v1 compatibility promise from this release on.
 
 ### Changed
 
@@ -193,6 +213,7 @@ is [`.github/RELEASING.md`](.github/RELEASING.md). Every future release moves
 the relevant Unreleased entries into a dated version section; every exported
 API change must continue to be labeled explicitly.
 
-[Unreleased]: https://github.com/kiliant/go-smtp/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/kiliant/go-smtp/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/kiliant/go-smtp/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/kiliant/go-smtp/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/kiliant/go-smtp/releases/tag/v1.0.0
