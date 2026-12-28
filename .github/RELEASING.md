@@ -37,7 +37,8 @@ Run this checklist on the exact candidate commit:
 4. CI passes for both modules on Go 1.24 (the `go.mod` floor) and 1.26 (the current release),
    including race, gofmt, vet under every interop tag set, the zero-dependency
    gate, Staticcheck 2026.1 (`v0.7.0`), compiled examples, and the API-surface
-   gates.
+   gates. CI runs on Linux only: also run `go test -race -count=1 ./...` for both
+   modules and both Go versions on macOS.
 5. Run the discovered fuzz campaign for 10 minutes per target. Prefer
    `gh workflow run 'Fuzz (long)' --ref <candidate>` — it shards eight ways at
    `FUZZ_PARALLEL=1`, which is the duration policy at the concurrency the
