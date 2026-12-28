@@ -71,6 +71,7 @@ v0.x; the changes make room for everything that has to be additive afterwards.
   printed them with `%d`, must change.
 - **Breaking exported API change (pre-v1):** exported structs can no longer be
   compared with `==` or used as map keys.
+- The module requires `github.com/kiliant/go-smtp` v1.2.0.
 - **Breaking exported API change (pre-v1):** `NewServer` returns an error for an
   `AUTH` mechanism name it does not implement. Before, it was ignored.
 - The framework reads `Session` once, when `NewSession` returns. Before, some
@@ -99,7 +100,6 @@ v0.x; the changes make room for everything that has to be additive afterwards.
   `ExpandOptions.SMTPUTF8`.
 - `ETRN` is advertised in SMTP mode when `Session.ETRN` is set. Clients that look
   for the keyword, `smtpclient` among them, did not use it before.
-
 - Two example backends: `examples/relay` passes mail on while the client waits,
   and `examples/maildir` stores it durably. They are not supported packages.
 
