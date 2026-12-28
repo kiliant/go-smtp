@@ -45,12 +45,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS is where this library is developed, and a mail client is exactly
-        # the kind of code whose network and TLS behaviour differs by platform;
-        # testing only linux left the development platform unverified. ubuntu is
-        # pinned so a runner-image rollout is deliberate, macos stays floating
-        # because Apple's images age out into dead labels.
-        os: [ubuntu-24.04, macos-latest]
+        # Linux only. Hosted macOS runners were often unavailable: the jobs were
+        # cancelled after 15 minutes without running, which failed the run for
+        # no reason in the code. macOS is where this library is developed, so
+        # RELEASING.md asks for a local run there before each release. ubuntu is
+        # pinned so a runner-image rollout is deliberate.
+        os: [ubuntu-24.04]
         go: ['1.24.x', '1.26.x']
     steps:
       - uses: actions/checkout@v7
@@ -60,7 +60,7 @@ jobs:
           cache: false
       # -race on every leg, which folds in the former standalone `race` job.
       # That job ran the detector on one Go version and one OS; a data race that
-      # only shows up on the floor toolchain or on darwin was invisible to it,
+      # only shows up on the floor toolchain was invisible to it,
       # and a separate job re-runs the whole suite to test one flag.
       - run: go test -race -count=1 ./...
       - name: test smtpserver module
