@@ -39,6 +39,7 @@ func main() {
 		panic(err)
 	case <-ctx.Done():
 	}
+	stop() // a second signal ends the program at once
 	// Serve returns as soon as Shutdown begins. Only Shutdown waits for messages
 	// that are still being transferred.
 	stopping, cancel := context.WithTimeout(context.Background(), 30*time.Second)

@@ -269,3 +269,29 @@ func TestShutdownAgain(t *testing.T) {
 		}
 	}
 }
+
+type unclosableListener struct{ net.Listener }
+
+var errUnclosable = errors.New("cannot close")
+
+func (unclosableListener) Close() error { return errUnclosable }
+
+// TestShutdownListenerError keeps the two errors apart: one says that handlers
+// are still running, the other that none is.
+func TestShutdownListenerError(t *testing.T) {
+	server := &Server{listener: unclosableListener{}, connections: newConnectionRegistry(1, 1)}
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	if !server.connections.register(conn, func() {}, func() {}, unknownConnectionSource) {
+		t.Fatal("registration refused")
+	}
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := server.Shutdown(expired, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("with a connection: %v, want the error of the context", err)
+	}
+	server.connections.unregister(conn)
+	if err := server.Shutdown(context.Background(), nil); !errors.Is(err, errUnclosable) {
+		t.Errorf("without a connection: %v, want the error of the listener", err)
+	}
+}
