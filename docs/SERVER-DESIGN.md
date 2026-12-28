@@ -85,7 +85,9 @@ approved them, together with the 451 rule in point 2, later on 2026-12-26.
     to promise this in one place and immediate cancellation in another. Immediate
     cancellation answered 451 for messages that were already stored or passed on,
     so the peer sent them again. Backends rely on the default, so it cannot change
-    after v1; another mode could be added to `ShutdownOptions`.
+    after v1; another mode could be added to `ShutdownOptions`. `Shutdown` may be
+    called again; every call waits with its own context, and the first to expire
+    ends the connections.
 
 ### Revision 4 (2026-08-04) — what changed and why
 

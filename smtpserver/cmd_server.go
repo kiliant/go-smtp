@@ -28,8 +28,14 @@ type ServeOptions struct {
 // serves RFC 5321 SMTP or RFC 2033 LMTP until ctx is cancelled, the listener
 // is closed, or an accept fails. Only one Serve call may run for a Server.
 //
-// Cancelling ctx also cancels the handlers that are running. Use Shutdown to let
-// them finish.
+// Cancelling ctx also cancels the contexts of the handlers that are running. Use
+// Shutdown to let them finish. A handler that is waiting for the peer to send
+// more of a message does not notice this: it goes on until the timeout of the
+// command, or until Shutdown closes the connection.
+//
+// Serve does not wait for the connections it accepted. It returns nil as soon as
+// Shutdown has closed the listener, while handlers may still be storing a
+// message. A program must not exit then, but wait until Shutdown has returned.
 func (s *Server) Serve(ctx context.Context, opts *ServeOptions) error {
 	_ = opts
 	if ctx == nil {

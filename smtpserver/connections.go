@@ -135,7 +135,7 @@ func canonicalIPConnectionSource(address netip.Addr) connectionSource {
 
 // shutdown prevents later registration and stops every connection after its
 // current command. When ctx expires first, it cancels the handlers and closes the
-// transports.
+// transports. It may be called repeatedly and concurrently.
 func (r *connectionRegistry) shutdown(ctx context.Context) error {
 	r.mu.Lock()
 	r.accepting = false
@@ -157,12 +157,15 @@ func (r *connectionRegistry) shutdown(ctx context.Context) error {
 	case <-done:
 		return nil
 	case <-ctx.Done():
-		r.closeAll()
+		if r.closeAll() == 0 {
+			return nil
+		}
 		return ctx.Err()
 	}
 }
 
-func (r *connectionRegistry) closeAll() {
+// closeAll returns the number of connections that were still active.
+func (r *connectionRegistry) closeAll() int {
 	r.mu.Lock()
 	connections := make([]activeConnection, 0, len(r.active))
 	for _, connection := range r.active {
@@ -173,4 +176,5 @@ func (r *connectionRegistry) closeAll() {
 		connection.cancel()
 		_ = connection.conn.Close()
 	}
+	return len(connections)
 }

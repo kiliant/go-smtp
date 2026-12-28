@@ -211,3 +211,61 @@ func TestShutdownDuringNewSession(t *testing.T) {
 	}
 	s.expect("421 ")
 }
+
+// TestShutdownAgain gives every call its own context. The second one is how an
+// operator hurries a shutdown that waits for a stalled peer.
+func TestShutdownAgain(t *testing.T) {
+	session := extensionTestSession()
+	entered, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	session.Mail = func(ctx context.Context, _ string, _ *smtp.MailOptions, _ *MailOptions) (*MailResult, error) {
+		close(entered)
+		<-ctx.Done()
+		close(cancelled)
+		<-release
+		return nil, ctx.Err()
+	}
+	closed := make(chan struct{})
+	session.Close = func(context.Context, *CloseOptions) { close(closed) }
+	s := startForShutdown(t, backendForSession(session))
+	s.expect("220 ")
+	s.send("HELO client.example\r\nMAIL FROM:<sender@example.test>\r\n")
+	s.expect("250 ")
+	<-entered
+
+	patient := s.shutdown(time.Minute)
+	s.waitUntilStopping()
+	select {
+	case err := <-s.shutdown(20 * time.Millisecond):
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("second Shutdown: %v, want the error of its context", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second Shutdown waits for the context of the first")
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second Shutdown did not cancel the handler")
+	}
+	select {
+	case err := <-patient:
+		t.Errorf("the first Shutdown returned %v before the handler", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(release)
+	if err := <-patient; err != nil {
+		t.Errorf("first Shutdown: %v", err)
+	}
+	select {
+	case <-closed:
+	default:
+		t.Error("the first Shutdown returned before Session.Close")
+	}
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 50 {
+		if err := s.server.Shutdown(expired, nil); err != nil {
+			t.Fatalf("Shutdown without connections: %v", err)
+		}
+	}
+}
