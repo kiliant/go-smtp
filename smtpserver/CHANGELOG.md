@@ -119,6 +119,8 @@ v0.x; the changes make room for everything that has to be additive afterwards.
 - Every call of `Shutdown` waits with its own context. Before, a second call
   ignored its context and waited for the first one, so an operator could not
   hurry a shutdown that was held up by a stalled peer.
+- `Shutdown` returns the error of its context even if closing the listener failed
+  too. Before, the listener error hid it.
 - The example servers wait for `Shutdown` before they exit. Before, they exited
   as soon as `Serve` returned, which could cut off a message being stored.
 - `SCRAMKeys.Result.Failure` is sent only after the client has proved the

@@ -328,7 +328,8 @@ func NewServer(opts *ServerOptions) (*Server, error) {
 //
 // When ctx expires, Shutdown cancels the contexts of the remaining handlers,
 // closes their connections and returns ctx.Err(). It does not wait for these
-// handlers or their Session.Close. Use a ctx with a deadline: a peer that goes
+// handlers or for Session.Close, which has its own context and is never
+// cancelled by Shutdown. Use a ctx with a deadline: a peer that goes
 // silent in the middle of a command, such as DATA, BDAT, AUTH or STARTTLS, holds
 // Shutdown until then or until the timeout of the command.
 //
@@ -336,7 +337,9 @@ func NewServer(opts *ServerOptions) (*Server, error) {
 // waits with its own ctx, and the first ctx to expire ends the connections for
 // all of them. A nil error means that every connection has ended and every
 // Session.Close has returned, so a second call can wait for the handlers that
-// the first one cancelled.
+// the first one cancelled. It does not mean that every message was completed:
+// another call or a timeout may have cut one off. An error from closing the
+// listener is returned in place of nil.
 func (s *Server) Shutdown(ctx context.Context, opts *ShutdownOptions) error {
 	if ctx == nil {
 		panic("smtpserver: nil context")
@@ -346,7 +349,7 @@ func (s *Server) Shutdown(ctx context.Context, opts *ShutdownOptions) error {
 			s.closeErr = err
 		}
 	})
-	if err := s.connections.shutdown(ctx); s.closeErr == nil {
+	if err := s.connections.shutdown(ctx); err != nil {
 		return err
 	}
 	return s.closeErr
