@@ -328,7 +328,7 @@ func NewServer(opts *ServerOptions) (*Server, error) {
 //
 // When ctx expires, Shutdown cancels the contexts of the remaining handlers,
 // closes their connections and returns ctx.Err(). It does not wait for these
-// handlers or for Session.Close, which has its own context and is never
+// handlers or for Session.Close, which has its own context and is not
 // cancelled by Shutdown. Use a ctx with a deadline: a peer that goes
 // silent in the middle of a command, such as DATA, BDAT, AUTH or STARTTLS, holds
 // Shutdown until then or until the timeout of the command.
