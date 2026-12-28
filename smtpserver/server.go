@@ -160,10 +160,10 @@ type Server struct {
 	authBefore      []string
 	authAfter       []string
 
-	shutdownOnce sync.Once
-	shutdownErr  error
-	serveMu      sync.Mutex
-	served       bool
+	closeOnce sync.Once // of the listener, by Shutdown
+	closeErr  error
+	serveMu   sync.Mutex
+	served    bool
 }
 
 // NewServer validates opts and constructs one RFC 5321 SMTP or RFC 2033 LMTP
@@ -323,26 +323,33 @@ func NewServer(opts *ServerOptions) (*Server, error) {
 // Shutdown stops accepting new RFC 5321 SMTP or RFC 2033 LMTP connections and
 // ends the existing ones with 421. A connection that is between two commands
 // ends at once, even inside a transaction. A command that is running may finish
-// first, and with it the message that DATA or BDAT is transferring.
+// first. For DATA that includes the rest of the message, for BDAT only the rest
+// of the current chunk.
 //
 // When ctx expires, Shutdown cancels the contexts of the remaining handlers,
 // closes their connections and returns ctx.Err(). It does not wait for these
-// handlers or their Session.Close. Use a ctx with a deadline: a peer that stops
-// sending in the middle of a message holds Shutdown until then or until the
-// timeout of the command.
+// handlers or their Session.Close. Use a ctx with a deadline: a peer that goes
+// silent in the middle of a command, such as DATA, BDAT, AUTH or STARTTLS, holds
+// Shutdown until then or until the timeout of the command.
+//
+// Shutdown may be called again, also while another call is waiting. Every call
+// waits with its own ctx, and the first ctx to expire ends the connections for
+// all of them. A nil error means that every connection has ended and every
+// Session.Close has returned, so a second call can wait for the handlers that
+// the first one cancelled.
 func (s *Server) Shutdown(ctx context.Context, opts *ShutdownOptions) error {
 	if ctx == nil {
 		panic("smtpserver: nil context")
 	}
-	s.shutdownOnce.Do(func() {
+	s.closeOnce.Do(func() {
 		if err := s.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-			s.shutdownErr = err
-		}
-		if err := s.connections.shutdown(ctx); err != nil && s.shutdownErr == nil {
-			s.shutdownErr = err
+			s.closeErr = err
 		}
 	})
-	return s.shutdownErr
+	if err := s.connections.shutdown(ctx); s.closeErr == nil {
+		return err
+	}
+	return s.closeErr
 }
 
 // ShutdownOptions controls RFC 5321 or RFC 2033 Server.Shutdown. Nil means
