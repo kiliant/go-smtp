@@ -129,7 +129,8 @@ type ServerOptions struct {
 	// callbacks, and the cause of a refusal that the peer does not learn. Nil
 	// discards them, so set it to find out about a panic; protocol
 	// outcomes still reach the peer where framing permits. It is called from
-	// every connection's goroutine and must be safe for concurrent use.
+	// every connection's goroutine and must be safe for concurrent use. It must
+	// not panic: nothing catches that.
 	ErrorLog func(ErrorEvent)
 
 	_ struct{}

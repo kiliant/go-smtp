@@ -87,17 +87,21 @@ type Session struct {
 	// trips succeed and before the framework emits 235. It cannot fail.
 	CommitAuth func(ctx context.Context, result *AuthResult, opts *CommitAuthOptions)
 
-	// Verify implements RFC 5321 VRFY when non-nil. A nil result and a nil
-	// error answer 252: not verified, but a message would be accepted.
+	// Verify implements RFC 5321 VRFY when non-nil. address is the argument as
+	// the client sent it, which may be a name or a path in angle brackets. A nil
+	// result and a nil error answer 252: not verified, but a message would be
+	// accepted.
 	Verify func(ctx context.Context, address string, opts *VerifyOptions) (*VerifyResult, error)
-	// Expand implements RFC 5321 EXPN when non-nil. A nil result and a nil
-	// error answer 252: the list was not expanded.
+	// Expand implements RFC 5321 EXPN when non-nil. list is the argument as the
+	// client sent it. A nil result and a nil error answer 252: the list was not
+	// expanded.
 	Expand func(ctx context.Context, list string, opts *ExpandOptions) (*ExpandResult, error)
 	// Help implements RFC 5321 HELP when non-nil.
 	Help func(ctx context.Context, topic string, opts *HelpOptions) (*HelpResult, error)
 	// ETRN implements RFC 1985 ETRN when non-nil, and advertises it in SMTP
-	// mode. A nil result and a nil error confirm that queuing for the domain
-	// was started.
+	// mode. domain is the argument as the client sent it, including a leading
+	// "@" for the subdomains or "#" for a named queue. A nil result and a nil
+	// error confirm that queuing was started.
 	ETRN func(ctx context.Context, domain string, opts *ETRNOptions) (*ETRNResult, error)
 	// ATRN implements RFC 2645 On-Demand Mail Relay when non-nil. The
 	// framework validates and authorizes the request through this callback,

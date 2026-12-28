@@ -144,20 +144,23 @@ func (h *connectionHello) get() string {
 // ends with Shutdown: it covers everything that no message depends on, which is
 // the connection setup and the wait for the next command.
 func (s *Server) serveConnection(ctx, running context.Context, cancel context.CancelFunc, raw net.Conn) {
-	var connInfo *ConnInfo
+	tlsState := &connectionTLSState{}
+	hello := &connectionHello{}
+	connInfo := &ConnInfo{
+		Mode:       publicMode(s.mode),
+		LocalAddr:  raw.LocalAddr(),
+		RemoteAddr: raw.RemoteAddr(),
+		TLSState:   tlsState.get,
+		HelloName:  hello.get,
+	}
 	defer cancel()
 	defer s.connections.unregister(raw)
 	// The last resort for backend code that runs outside the command loop:
-	// NewSession, the final Reset, Close and the callbacks of the tls.Config.
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			s.reportError(panicError(recovered), connInfo)
-		}
-	}()
+	// NewSession, Close and the callbacks of the tls.Config.
+	defer s.recoverPanic(connInfo)
 	defer raw.Close()
 
 	transport := raw
-	tlsState := &connectionTLSState{}
 	if s.implicitTLS {
 		handshakeCtx, stop := context.WithTimeout(running, s.timeouts.command)
 		conn, err := handshakeTLS(handshakeCtx, raw, s.tlsConfig, nil, nil)
@@ -170,14 +173,6 @@ func (s *Server) serveConnection(ctx, running context.Context, cancel context.Ca
 		tlsState.set(conn.ConnectionState())
 	}
 
-	hello := &connectionHello{}
-	connInfo = &ConnInfo{
-		Mode:       publicMode(s.mode),
-		LocalAddr:  raw.LocalAddr(),
-		RemoteAddr: raw.RemoteAddr(),
-		TLSState:   tlsState.get,
-		HelloName:  hello.get,
-	}
 	commandCtx, stop := context.WithTimeout(running, s.timeouts.command)
 	backendSession, err := s.backend.NewSession(commandCtx, connInfo, nil)
 	stop()
@@ -208,11 +203,7 @@ func (s *Server) serveConnection(ctx, running context.Context, cancel context.Ca
 	connection := newCommandSession(s, ctx, raw, transport, tlsState, hello, connInfo, backendSession)
 	defer connection.close()
 	// Recover here as well, so that a panic in Close cannot hide this one.
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			s.reportError(panicError(recovered), connInfo)
-		}
-	}()
+	defer s.recoverPanic(connInfo)
 	if err := connection.writeReply(wireReply{code: 220, text: s.identity + " Service ready", context: smtpwire.ReplyContextGreeting}); err != nil {
 		s.reportError(err, connInfo)
 		return
@@ -240,10 +231,12 @@ func (s *Server) writeGreetingError(conn net.Conn, err error, info *ConnInfo) {
 	_ = encodeWireReply(conn, reply)
 }
 
-// panicError must be called by the deferred function that recovered: only there
-// does the stack still show where the panic came from.
-func panicError(recovered any) error {
-	return fmt.Errorf("smtpserver: backend or command panic: %v\n%s", recovered, debug.Stack())
+// recoverPanic reports a panic in backend code. It works only when it is deferred
+// directly, and only there does the stack still show where the panic came from.
+func (s *Server) recoverPanic(conn *ConnInfo) {
+	if recovered := recover(); recovered != nil {
+		s.reportError(fmt.Errorf("smtpserver: backend or command panic: %v\n%s", recovered, debug.Stack()), conn)
+	}
 }
 
 func (s *Server) reportError(err error, conn *ConnInfo) {

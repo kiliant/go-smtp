@@ -78,11 +78,15 @@ please open an issue now.
 - The module requires `github.com/kiliant/go-smtp` v1.2.0.
 - **Breaking exported API change (pre-v1):** `NewServer` returns an error for an
   `AUTH` mechanism name it does not implement. Before, it was ignored.
-- The framework reads `Session` once, when `NewSession` returns. Before, some
-  later changes took effect and others did not.
-- A 421 returned by a backend closes the connection after the reply (RFC 5321
-  §3.8). Before, the session went on.
-- `Verify` and `Expand` no longer receive the `SMTPUTF8` parameter as part of the
+- **Breaking exported API change (pre-v1):** the framework reads `Session`
+  once, when `NewSession` returns. Before, some later changes took effect and
+  others did not. A backend that sets a field later, for example in `CommitAuth`,
+  still compiles but no longer has an effect.
+- **Breaking exported API change (pre-v1):** a 421 returned by a backend
+  closes the connection after the reply (RFC 5321 §3.8). Before, the session went
+  on.
+- **Breaking exported API change (pre-v1):** `Verify` and `Expand` no
+  longer receive the `SMTPUTF8` parameter as part of the
   address. It is in their options, and a result with UTF-8 is answered 252 when
   the client did not give it (RFC 6531 §3.7.4.2).
 - `VRFY` with nothing to report is answered 252, not 250 (RFC 5321 §3.5.3). An
@@ -135,6 +139,10 @@ please open an issue now.
   a panic in a command handler already did. `Close` is called even if the final
   `Reset` panics.
 - A panic is reported to `ErrorLog` with its stack. Before, the stack was missing.
+- **The final reply to a message is sent before `Reset` is called.** Before, it
+  waited for `Reset` to return. If `Reset` was slow or failed, the peer got no 250
+  in time and sent a message again that the backend had already accepted.
+- `ETRN` with whitespace in its argument is answered 501.
 - `SCRAMKeys.Result.Failure` is sent only after the client has proved the
   password. Before, anyone could learn that an account was disabled.
 - The cause in `smtp.Error.Err`, and an error from `NewSession`, reach

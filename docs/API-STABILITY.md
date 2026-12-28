@@ -238,7 +238,8 @@ The alternatives are worse. Moving both into parameters breaks the rule that
 options go in structs. A default listener would open a port nobody asked for, and
 a default backend would accept mail and lose it.
 
-As above, adding a field to `ServerOptions` breaks nobody. The exception covers
+As above, adding a field to `ServerOptions` breaks nobody, as long as every field
+added later has a working default. The exception covers
 `NewServer` only: `Serve` and `Shutdown` accept nil options.
 
 ## 4. Exported interfaces are a liability

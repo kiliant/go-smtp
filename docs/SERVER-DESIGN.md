@@ -90,9 +90,15 @@ approved them, together with the 451 rule in point 2, later on 2026-12-26.
     ends the connections.
 14. **A panic in backend code ends its connection, not the server** (approved
     2026-12-28). That was true for command handlers, but not for `NewSession`,
-    the final `Reset`, `Close` and the callbacks of the `tls.Config`. The peer gets
-    no reply, `Close` is called even if the final `Reset` panicked, and `ErrorLog`
-    receives the panic with its stack.
+    the final `Reset`, `Close` and the callbacks of the `tls.Config`. The peer may
+    get no reply, `Close` is called even if the final `Reset` panicked, and
+    `ErrorLog` receives the panic with its stack.
+15. **The final reply leaves before `Reset(ResetCompleted)`**, as §2c says. It was
+    only buffered until `Reset` returned, so a slow or failing `Reset` held back
+    or lost a 250, and the peer sent an accepted message again.
+16. **`Verify`, `Expand` and `ETRN` receive their argument as sent**, including the
+    `@` or `#` of RFC 1985. A parsed form can be added to their options. `ETRN`
+    with whitespace in its argument is answered 501.
 
 ### Revision 4 (2026-08-04) — what changed and why
 

@@ -51,8 +51,16 @@ func (s *commandSession) commandContext(timeout time.Duration) (context.Context,
 func (s *commandSession) close() {
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), s.server.timeouts.command)
 	defer cancel()
+	s.finalReset(cleanupCtx)
 	s.lifecycle.close(cleanupCtx)
 	_ = s.state.transition(eventClose)
+}
+
+// finalReset ends an open transaction. A panic in it must neither prevent
+// Session.Close nor be hidden by one there.
+func (s *commandSession) finalReset(ctx context.Context) {
+	defer s.server.recoverPanic(s.info)
+	s.lifecycle.resetIfOpen(ctx, ResetSessionEnd)
 }
 
 func (s *commandSession) handleCommandReadError(cause error) (commandAction, bool, error) {
@@ -437,7 +445,7 @@ func (s *commandSession) handleHELP(command smtpwire.Command) (commandAction, er
 }
 
 func (s *commandSession) handleETRN(command smtpwire.Command) (commandAction, error) {
-	if command.Argument == "" {
+	if command.Argument == "" || strings.Contains(command.Argument, " ") {
 		return s.syntaxReply("ETRN domain")
 	}
 	if s.backend.ETRN == nil {
