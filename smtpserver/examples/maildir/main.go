@@ -68,6 +68,7 @@ func main() {
 		log.Fatal(err)
 	case <-ctx.Done():
 	}
+	stop() // a second signal ends the program at once
 	// Cancelling Serve's own context would end the program without waiting for
 	// messages that are being stored.
 	stopping, cancel := context.WithTimeout(context.Background(), 30*time.Second)
