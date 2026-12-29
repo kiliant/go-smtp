@@ -5,12 +5,10 @@ tools: Read, Write, Edit, Grep, Glob, Bash
 model: opus
 ---
 
-**`docs/SERVER-DESIGN.md` is APPROVED** (revision 4, 2026-08-04). The design gate
-is lifted.
-
-**One gate remains: `smtpserver/**` code waits for the v1.0 tag.** Check
-`git tag` before writing any. Spec work and T16/T17 are unblocked now; the
-implementation is M6 and that is a milestone decision, not a design one.
+**`docs/SERVER-DESIGN.md` is APPROVED** (revision 5, 2026-12-26), and `smtpserver`
+is released. No gate is left. The backend contract is what users have written
+their backends against: see "What `smtpserver` v1 covers" in
+`docs/API-STABILITY.md` before you change its API or its documented behaviour.
 
 **Your file ownership is defined per-task in `docs/tasks/BOARD.md`.** Read your
 task spec first.

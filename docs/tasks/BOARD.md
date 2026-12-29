@@ -107,9 +107,8 @@ owner:
 **`docs/SERVER-DESIGN.md` is approved** (revision 4 on 2026-08-04, revision 5
 on 2026-12-26) and **every
 task now has a spec**: T18–T23 were written against it on 2026-08-12, satisfying
-`../ROADMAP.md`'s M5 exit criterion. **Implementation of `smtpserver/**` still
-waits for the v1.0 tag** — a milestone condition, separate from design approval
-and from the specs existing, unchanged by either.
+`../ROADMAP.md`'s M5 exit criterion. The implementation waited for the root
+module's v1.0 tag and has been released since `smtpserver/v0.1.0`.
 
 Three of those specs share the `smtpserver/**` tree, so the precedence rules
 above do the work: T19 owns `backend.go` and `session.go` by name and T21 owns the
@@ -212,7 +211,7 @@ symbol it added, and its rows in `../RFC-COVERAGE.md` are updated.
 | Two servers disagree and both look RFC-compliant | Record both; the client accommodates both. Note it for the doc comment. |
 | You want to add MX lookup, MTA-STS or DANE to `package smtp` or `smtpclient` | Stop. It belongs in `smtpdeliver` (T25–T31), never in the core client. See `../ARCHITECTURE.md`. |
 | You want a TLS-policy interface, an exported interface of any kind in `smtpdeliver`, or in-tree DNSSEC | Stop. `DELIVERY-DESIGN.md` §10 rejects all three. Escalate. |
-| You want to write `smtpserver` code | Check `git tag`. The design is approved; the implementation still waits for v1.0. Specs and T16/T17 are unblocked. |
+| You want to change the API or the documented behaviour of `smtpserver` | Read "What `smtpserver` v1 covers" in `../API-STABILITY.md` first. Only additions are possible. |
 | A server-side need seems to require reshaping a type in `package smtp` | That is exactly T16's job, and T16 is M4. Record it there. After the tag it is a v2. |
 
 ## Plan vs state

@@ -5,10 +5,9 @@
 and was approved on 2026-12-26 together with
 [T32](tasks/T32-server-contract-freeze.md).
 
-`smtpserver` **implementation** remains gated on the v1.0 tag — that was always a
-separate condition from design approval, and it is unchanged (`ROADMAP.md` M6).
-What approval lifts is the design gate: T18–T23 specs may now be written, and
-T16 and T17 may proceed per the dependency graph.
+The implementation waited for the root module's v1.0 tag, a separate condition from
+design approval (`ROADMAP.md` M6). `smtpserver` has been released since
+`smtpserver/v0.1.0` on 2026-08-21.
 
 ### Approval state
 
