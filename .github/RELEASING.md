@@ -67,8 +67,11 @@ Run this checklist on the exact candidate commit:
    that file compiles and passes. No assertion, no overrule. See
    `docs/API-STABILITY.md` §10.
    For a server release, review the full exported surface with `api-guardian`
-   and compare it with the latest `smtpserver/v*` baseline when one exists.
-   A v0 incompatibility is permitted only when the nested changelog labels it.
+   and compare it with the latest `smtpserver/v*` baseline when one exists. CI
+   does the comparison on every pull request. A v0 incompatibility is permitted
+   only when the nested changelog labels it; from v1 on it fails the build.
+   A root release must also keep the released `smtpserver` versions working: the
+   CI job `released smtpserver` tests them against the current root module.
 8. Confirm there are no unreviewed dependency additions. Root `go.sum` remains
    absent; nested `smtpserver/go.sum` may contain only the hashes for its exact
    released root-module dependency. Confirm there is no committed `replace`, no

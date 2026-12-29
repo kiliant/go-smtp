@@ -21,21 +21,22 @@ that may still change. The nested `go.mod` requires the current root release.
 
 ## Part 3 — the gate
 
-`.github/scripts/run-apidiff.sh` compares only the root module. Extend it to
-compare `smtpserver` with its latest `smtpserver/v*` tag: report-only while that
-tag is v0, failing the build once it is v1. Show that it works by planting an
-incompatible change in a test branch. Without the gate, "stable" is only a
-sentence in the README.
+Done on 2026-12-29:
 
-The gate has a blind spot. `smtpserver` and `backendtest` import the root
-module's `internal/smtpwire`, and `smtpserver` also `internal/smtpsasl`. Go picks
-the newest root version a build asks for, so a root release that changes those
-packages can break an `smtpserver` that is already released, and `apidiff`
-ignores internal packages. Before v1, one of these is needed:
+- `.github/scripts/run-apidiff.sh` compares `smtpserver` with its latest
+  `smtpserver/v*` tag as well. While that tag is v0 it only reports. From v1 on
+  an incompatible change fails the build, without another change to the script.
+- `.github/scripts/test-released-server.sh` runs the tests of the latest released
+  `smtpserver` against the root module of the pull request, and compiles the
+  older releases of the same major version. This covers what `apidiff` cannot
+  see: `smtpserver` and `backendtest` import the root module's
+  `internal/smtpwire`, and `smtpserver` also `internal/smtpsasl`. Go picks the
+  newest root version a build asks for, so a root release that changes those
+  packages can break an `smtpserver` that is already released.
 
-- a CI job that builds and tests the latest `smtpserver/v*` tag against the
-  current root (proposed), or
-- copies of the two packages inside `smtpserver`.
+Both were tried with planted changes in temporary clones: a removed type with a v0
+and with a v1 baseline, an added type, a renamed internal method, and an internal
+method that behaves differently.
 
 ## Part 4 — the words
 
