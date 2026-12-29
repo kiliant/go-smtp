@@ -64,7 +64,10 @@ type Session struct {
 	Data func(ctx context.Context, r io.Reader, opts *DataOptions) (*DataResult, error)
 	// Reset releases transaction state for every lifecycle path. It cannot
 	// change the already-determined protocol outcome and therefore returns
-	// no error.
+	// no error. After Data it runs once the framework has tried to send the
+	// final reply, so the peer may know the outcome before Reset has run; the
+	// next command of this session waits for Reset. Do not complete a delivery
+	// here: Data must have done that when it returns.
 	Reset func(ctx context.Context, reason ResetReason, opts *ResetOptions)
 	// Close releases per-connection resources and must be idempotent. It is
 	// called exactly once after the final Reset, if any; it is not protocol
