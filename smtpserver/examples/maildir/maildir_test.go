@@ -137,6 +137,15 @@ func send(t *testing.T, client *smtpclient.Client, text string, recipients ...st
 	return codes
 }
 
+// waitForReset returns once the files of a refused message are gone. Reset removes
+// them after the reply, and the next command is answered after Reset.
+func waitForReset(t *testing.T, client *smtpclient.Client) {
+	t.Helper()
+	if err := client.Noop(testContext(t), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // files returns the contents of one folder.
 func files(t *testing.T, directory, folder string) []string {
 	t.Helper()
@@ -262,6 +271,7 @@ func TestQuota(t *testing.T) {
 				t.Fatalf("first message: %d", codes)
 			}
 			codes := send(t, client, big, alice, bob)
+			waitForReset(t, client)
 			if mode == smtpserver.ModeLMTP {
 				if !slices.Equal(codes, []int{552, 250}) {
 					t.Errorf("codes %d, want 552 and 250", codes)
@@ -318,7 +328,9 @@ func TestStorageFailure(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = os.Chmod(filepath.Join(bobDir, "new"), 0o700) })
 			_, address := serve(t, store, mode)
-			codes := send(t, dial(t, address, mode), message, alice, bob)
+			client := dial(t, address, mode)
+			codes := send(t, client, message, alice, bob)
+			waitForReset(t, client)
 			want, delivered := []int{451}, 0
 			if mode == smtpserver.ModeLMTP {
 				want, delivered = []int{250, 451}, 1

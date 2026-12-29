@@ -9,8 +9,12 @@ This module is versioned independently from the stable root client module.
 
 ## [Unreleased]
 
-These are the last planned breaking changes before v1.0.0. The module is still
-v0.x; the changes make room for everything that has to be additive afterwards.
+## [0.2.0] - 2026-12-29
+
+These are the last planned breaking changes before v1.0.0, which is to follow in
+about four weeks if nothing else has to change. They make room for everything
+that has to be additive afterwards. If the new contract does not fit your backend,
+please open an issue now.
 
 ### Changed
 
@@ -74,11 +78,15 @@ v0.x; the changes make room for everything that has to be additive afterwards.
 - The module requires `github.com/kiliant/go-smtp` v1.2.0.
 - **Breaking exported API change (pre-v1):** `NewServer` returns an error for an
   `AUTH` mechanism name it does not implement. Before, it was ignored.
-- The framework reads `Session` once, when `NewSession` returns. Before, some
-  later changes took effect and others did not.
-- A 421 returned by a backend closes the connection after the reply (RFC 5321
-  §3.8). Before, the session went on.
-- `Verify` and `Expand` no longer receive the `SMTPUTF8` parameter as part of the
+- **Breaking exported API change (pre-v1):** the framework reads `Session`
+  once, when `NewSession` returns. Before, some later changes took effect and
+  others did not. A backend that sets a field later, for example in `CommitAuth`,
+  still compiles but no longer has an effect.
+- **Breaking exported API change (pre-v1):** a 421 returned by a backend
+  closes the connection after the reply (RFC 5321 §3.8). Before, the session went
+  on.
+- **Breaking exported API change (pre-v1):** `Verify` and `Expand` no
+  longer receive the `SMTPUTF8` parameter as part of the
   address. It is in their options, and a result with UTF-8 is answered 252 when
   the client did not give it (RFC 6531 §3.7.4.2).
 - `VRFY` with nothing to report is answered 252, not 250 (RFC 5321 §3.5.3). An
@@ -126,6 +134,22 @@ v0.x; the changes make room for everything that has to be additive afterwards.
   too. Before, the listener error hid it.
 - The example servers wait for `Shutdown` before they exit. Before, they exited
   as soon as `Serve` returned, which could cut off a message being stored.
+- **A panic in `NewSession`, in the final `Reset`, in `Close` or in a callback of
+  the `tls.Config` no longer ends the whole process.** It ends its connection, as
+  a panic in a command handler already did. `Close` is called even if the final
+  `Reset` panics.
+- A panic is reported to `ErrorLog` with its stack. Before, the stack was missing.
+- **The final reply to a message is sent before `Reset` is called.** Before, it
+  waited for `Reset` to return. If `Reset` was slow or failed, the peer got no 250
+  in time and sent a message again that the backend had already accepted. **A
+  backend must not finish storing a message in `Reset`:** `Data` must have done
+  that when it returns, or a crash can lose a message that was answered 250. A
+  test that checks what `Reset` did must send another command first, such as
+  `NOOP`.
+- Spaces at the end of a command are ignored (RFC 5321 §4.1.1). Before, `EHLO`
+  was refused with 501 because of them, and `VRFY`, `EXPN`, `HELP` and `ETRN`
+  passed them to the backend.
+- `ETRN` with a space inside its argument is answered 501.
 - `SCRAMKeys.Result.Failure` is sent only after the client has proved the
   password. Before, anyone could learn that an account was disabled.
 - The cause in `smtp.Error.Err`, and an error from `NewSession`, reach
@@ -188,5 +212,6 @@ in [`.github/RELEASING.md`](../.github/RELEASING.md). Server tags use the
 directory prefix, for example `smtpserver/v0.1.0`; they do not advance the root
 module's `apidiff` baseline.
 
-[Unreleased]: https://github.com/kiliant/go-smtp/compare/smtpserver/v0.1.0...HEAD
+[Unreleased]: https://github.com/kiliant/go-smtp/compare/smtpserver/v0.2.0...HEAD
+[0.2.0]: https://github.com/kiliant/go-smtp/compare/smtpserver/v0.1.0...smtpserver/v0.2.0
 [0.1.0]: https://github.com/kiliant/go-smtp/releases/tag/smtpserver%2Fv0.1.0

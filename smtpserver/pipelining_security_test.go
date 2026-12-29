@@ -42,6 +42,7 @@ func TestPipeliningSecuritySynchronizationGroups(t *testing.T) {
 				"DATA\r\n"+
 				"second\r\n.\r\n")
 		wantSecurityReplies(t, harness, 250, 250, 250, 250, 250, 354, 250)
+		waitForResetReason(t, backend, ResetCompleted) // the reply is sent first
 		if reasons := backend.resetReasonSnapshot(); len(reasons) < 2 || reasons[0] != ResetExplicit || reasons[1] != ResetCompleted {
 			t.Fatalf("Reset reasons = %#v, want ResetExplicit then ResetCompleted", reasons)
 		}

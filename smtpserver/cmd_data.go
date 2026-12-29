@@ -206,6 +206,12 @@ func (s *commandSession) finishContent(evaluation dataEvaluation) (action comman
 		}
 		closing = closing || code == closingCode
 	}
+	// The peer must learn the outcome before Reset runs. A slow or failing Reset
+	// would otherwise hold back or lose a 250, and the peer would send a message
+	// again that the backend has already accepted.
+	if flushErr := s.writer.Flush(); flushErr != nil {
+		return commandAction{}, fmt.Errorf("smtpserver: flush final reply: %w", flushErr)
+	}
 	return commandAction{synchronizationPoint: true, closeConnection: closing}, nil
 }
 

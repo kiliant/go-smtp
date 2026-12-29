@@ -14,8 +14,8 @@ that may still change. The nested `go.mod` requires the current root release.
 ## Part 2 — when v1 is allowed
 
 - T32 and T33 are done, and T33 left no open finding.
-- v0.2.0 has been public for the period the human sets (proposed: four weeks)
-  without a needed breaking change.
+- v0.2.0 has been public for four weeks (set by the human on 2026-12-28) without
+  a needed breaking change.
 - No open issue asks for a breaking change of the contract.
 - CI, Fuzz (long) and Interop are green on the exact tree to be tagged.
 

@@ -51,8 +51,16 @@ func (s *commandSession) commandContext(timeout time.Duration) (context.Context,
 func (s *commandSession) close() {
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), s.server.timeouts.command)
 	defer cancel()
-	s.lifecycle.close(cleanupCtx)
-	_ = s.state.transition(eventClose)
+	defer func() { _ = s.state.transition(eventClose) }()
+	defer s.lifecycle.close(cleanupCtx) // even if Reset ends the goroutine
+	s.finalReset(cleanupCtx)
+}
+
+// finalReset ends an open transaction. A panic in it must neither prevent
+// Session.Close nor be hidden by one there.
+func (s *commandSession) finalReset(ctx context.Context) {
+	defer s.server.recoverPanic(s.info)
+	s.lifecycle.resetIfOpen(ctx, ResetSessionEnd)
 }
 
 func (s *commandSession) handleCommandReadError(cause error) (commandAction, bool, error) {
@@ -81,6 +89,8 @@ func isFramedCommandSyntaxError(err error) bool {
 func (s *commandSession) execute(ctx context.Context, command smtpwire.Command, _ *smtpwire.LineReader, _ *bufio.Writer) (commandAction, error) {
 	verb := strings.ToUpper(command.Verb)
 	s.traceCommand(verb, command.Argument)
+	// RFC 5321 section 4.1.1: receivers should tolerate trailing white space.
+	command.Argument = strings.TrimRight(command.Argument, " ")
 	if verb == "MAIL" {
 		s.mailAttempts++
 		if s.mailAttempts > s.maxTransactions {
@@ -437,7 +447,7 @@ func (s *commandSession) handleHELP(command smtpwire.Command) (commandAction, er
 }
 
 func (s *commandSession) handleETRN(command smtpwire.Command) (commandAction, error) {
-	if command.Argument == "" {
+	if command.Argument == "" || strings.Contains(command.Argument, " ") {
 		return s.syntaxReply("ETRN domain")
 	}
 	if s.backend.ETRN == nil {
