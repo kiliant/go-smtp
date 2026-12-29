@@ -10,12 +10,11 @@ import "github.com/kiliant/go-smtp/smtpdeliver"
 import "github.com/kiliant/go-smtp/smtpserver"
 ```
 
-> **Status:** the client module is stable v1.x and its compatibility promise is
-> enforced with `apidiff`. The independently versioned server module is v0.x:
-> `smtpserver/v0.2.0` contains the last breaking changes planned before v1. Should
-> another one be needed, its changelog will say so.
+> **Status:** both modules are stable v1.x: the client module with `smtpclient` and
+> `smtpdeliver`, and the server module `smtpserver`. Each has its own version, and
+> CI checks every change to either one with `apidiff`.
 > The reference server is part of the interoperability matrix; Postfix and Exim
-> relay through it, including Postfix LMTP, and the combined 36-target fuzz
+> relay through it, including Postfix LMTP, and the combined 46-target fuzz
 > campaign is clean. See `docs/RFC-COVERAGE.md` for capability-level status.
 
 ## The design constraint
@@ -131,9 +130,10 @@ breaking every external implementation of an interface. `smtpserver/backendtest`
 checks third-party backends, while `smtpserver/memory` provides a supported,
 non-durable sink for development and application tests.
 
-The server is a nested module on purpose. The root client module is frozen at
-v1; the server's harder backend contract has its own version and can mature
-without weakening that client promise. Both directions reuse the I/O-free root `smtp`
+The server is a nested module on purpose. Its backend contract was harder to
+design than the client API, so it matured as v0.x while the client was already
+stable. Since v1.0.0 the same promise applies to both: later v1 releases only add
+to the API. Both directions reuse the I/O-free root `smtp`
 vocabulary, including LMTP's per-recipient `smtp.DataResult`, while the nested
 module depends downward on a released root v1 version. See
 `docs/SERVER-DESIGN.md` and `docs/API-STABILITY.md` §4b and §9.

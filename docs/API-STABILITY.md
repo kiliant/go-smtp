@@ -515,11 +515,14 @@ Consequences, all three binding:
   would give. Raising it is a breaking change for callers pinned to an older
   toolchain and needs the same scrutiny as any other entry in this document.
 
-### Exception: `smtpserver` outside the v1 promise — APPROVED 2026-08-04
+### Exception: `smtpserver` outside the v1 promise — APPROVED 2026-08-04, ENDED 2027-01-26
 
-**Status: approved and enforced.** `smtpserver/go.mod` is an independently
-versioned nested module, its API-surface test applies the rules in this document,
-and the root module does not import it.
+**Status: ended with `smtpserver/v1.0.0` on 2027-01-26.** The policy above now
+applies to `smtpserver` as it does to the root module. The text below stays as the
+record of why it was outside until then. `smtpserver` remains a nested module with
+its own version: merging it into the root module would break existing `go.mod`
+files. The human approved the end of the exception and the section "What
+`smtpserver` v1 covers" on 2026-12-29.
 
 The policy above says v1.0 freezes the exported API, without qualifying by
 package. Taken literally, `smtpserver` inherits the freeze the moment it lands —
@@ -556,6 +559,18 @@ documented stability exception — needing its own separate approval.
 
 The sibling `go-imap` reached the same decision for `imapserver`. Two libraries
 by one author diverging here would be a usability tax on anyone using both.
+
+### What `smtpserver` v1 covers
+
+- The exported API of `smtpserver`, `smtpserver/memory` and
+  `smtpserver/backendtest`. The programs in `examples` are not covered.
+- The documented contract of the backend: when each callback runs, in which
+  order, and what a nil result means.
+- Not covered: the wording of default replies and error messages. A reply code may
+  change if an RFC or a security problem requires it; the changelog says so.
+- `backendtest.Run` may check more in a minor release, but only rules the contract
+  already documents. A backend that breaks such a rule can then fail its tests
+  after an update, although it still compiles.
 
 ## Reviewing against this document
 

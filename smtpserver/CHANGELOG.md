@@ -5,9 +5,15 @@ documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-This module is versioned independently from the stable root client module.
+This module is versioned independently from the root client module.
 
 ## [Unreleased]
+
+## [1.0.0] - 2027-01-26
+
+The first stable release. From here on, v1 releases only add to the exported API
+of `smtpserver`, `smtpserver/memory` and `smtpserver/backendtest`. Updating from
+v0.2.0 needs no code change.
 
 ### Fixed
 
@@ -217,9 +223,10 @@ collected; any such change will be labeled explicitly in this changelog.
 
 The authoritative nested-module tag and compatibility procedure is documented
 in [`.github/RELEASING.md`](../.github/RELEASING.md). Server tags use the
-directory prefix, for example `smtpserver/v0.1.0`; they do not advance the root
+directory prefix, for example `smtpserver/v1.0.0`; they do not advance the root
 module's `apidiff` baseline.
 
-[Unreleased]: https://github.com/kiliant/go-smtp/compare/smtpserver/v0.2.0...HEAD
+[Unreleased]: https://github.com/kiliant/go-smtp/compare/smtpserver/v1.0.0...HEAD
+[1.0.0]: https://github.com/kiliant/go-smtp/compare/smtpserver/v0.2.0...smtpserver/v1.0.0
 [0.2.0]: https://github.com/kiliant/go-smtp/compare/smtpserver/v0.1.0...smtpserver/v0.2.0
 [0.1.0]: https://github.com/kiliant/go-smtp/releases/tag/smtpserver%2Fv0.1.0

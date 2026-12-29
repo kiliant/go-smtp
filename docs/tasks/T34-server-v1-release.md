@@ -44,7 +44,8 @@ These places say v0.x today and must change together: `README.md` (status block
 and server section), `smtpserver/doc.go`, `smtpserver/CHANGELOG.md`,
 `.github/RELEASING.md`, `docs/API-STABILITY.md` (the exception ends: the text
 stays as history, with the end date) and `docs/SERVER-DESIGN.md` §9. The last two
-record decisions of the human and need their approval.
+record decisions of the human, who approved the new text on 2026-12-29, together
+with the section "What `smtpserver` v1 covers" in `API-STABILITY.md`.
 
 `smtpserver` stays a nested module. Merging it into the root module would change
 the module that provides the import path and break existing `go.mod` files.

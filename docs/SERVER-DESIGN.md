@@ -16,7 +16,7 @@ T16 and T17 may proceed per the dependency graph.
 |---|---|
 | §6 — the reference backend ships supported | **approved** 2026-08-04 |
 | §8 — resource limits and the named vulnerability classes | **approved** 2026-08-04 |
-| §9 — `smtpserver` as a nested v0.x module | **approved** 2026-08-04 |
+| §9 — `smtpserver` as a nested v0.x module | **approved** 2026-08-04; v0.x ended 2027-01-26 |
 | §0 — one options type for both directions, recommendation (a) | **approved** 2026-08-04, with the qualification in §0 |
 | §2 — two-level function-field structure | **approved** 2026-08-04 |
 | §2a — framework-owned BDAT spool strategy | **approved** 2026-08-04 |
@@ -1891,6 +1891,9 @@ one layer up.
 **Decision: `smtpserver` is a nested module with its own `go.mod`, versioned
 v0.x independently while the root module is v1.x.** Approved 2026-08-04 and
 recorded as a real exception in `API-STABILITY.md`.
+
+**Ended 2027-01-26:** `smtpserver` is v1 since `smtpserver/v1.0.0`. It remains a
+nested module with its own version.
 
 The alternative — same module with a carve-out enforced by scoping the `apidiff`
 gate — is worse, and for a reason that has nothing to do with our tooling: an

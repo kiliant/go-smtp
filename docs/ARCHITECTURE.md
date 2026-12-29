@@ -16,7 +16,7 @@ github.com/kiliant/go-smtp          package smtp
         └── smtpdeliver      package smtpdeliver — one delivery attempt: MX
                              routing, MTA-STS, DANE, exact outcomes
 
-github.com/kiliant/go-smtp/smtpserver   nested v0.x module
+github.com/kiliant/go-smtp/smtpserver   nested module, stable v1.x
     └── package smtpserver — the server framework
         ├── memory      non-durable in-memory backend (supported for tests/dev)
         └── backendtest conformance suite third-party backends run
@@ -28,9 +28,10 @@ Dependency direction across the module boundary:
 
 The nested module imports the released root module and shares this repository's
 `internal/smtpwire` and `internal/smtpsasl` implementations under Go's internal
-visibility rule. The root module never imports `smtpserver`; releasing or
-breaking the server's v0.x API therefore does not move the root module's
-compatibility baseline. Development uses `go.work`, with no committed `replace`.
+visibility rule. The root module never imports `smtpserver`, so a server release
+does not move the root module's compatibility baseline. The root module must keep
+released servers working, because they use its internal packages; CI tests that.
+Development uses `go.work`, with no committed `replace`.
 
 The server adds **no new internal package**. Its codec work — command decoding,
 reply encoding, path parsing, `Received:` generation, the SASL responder half —

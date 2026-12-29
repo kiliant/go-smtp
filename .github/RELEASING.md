@@ -8,13 +8,12 @@ working tree or treat a green unit-test run as the complete checklist.
 - The stable root module uses Semantic Versioning and an annotated tag named
   `vMAJOR.MINOR.PATCH`, for example `v1.1.0`.
 - The independently versioned nested server module uses the directory-prefixed
-  tag `smtpserver/vMAJOR.MINOR.PATCH`, for example `smtpserver/v0.1.0`.
+  tag `smtpserver/vMAJOR.MINOR.PATCH`, for example `smtpserver/v1.0.0`.
 - Release candidates use `vMAJOR.MINOR.PATCH-rc.N`, beginning with `.1`.
 - `smtpserver` release candidates retain the same prefix, for example
-  `smtpserver/v0.2.0-rc.1`.
-- Server v0 releases may break their exported API, but each break must be called
-  out in `smtpserver/CHANGELOG.md`. The root v1 API remains additive-only and is
-  governed by `CHANGELOG.md` plus the root apidiff gate.
+  `smtpserver/v1.1.0-rc.1`.
+- Both modules are v1, and their exported APIs only grow. Each has its own
+  changelog and its own apidiff baseline.
 - The tag and GitHub release must point at the same reviewed commit. Never move
   or reuse a published tag.
 
@@ -30,8 +29,7 @@ Run this checklist on the exact candidate commit:
 
 1. The worktree is clean and every commit follows Conventional Commits.
 2. The module's changelog has a dated version section. Every exported symbol
-   addition or change says **Exported API**, and every server pre-v1
-   incompatibility says **Breaking exported API change (pre-v1)**.
+   addition or change says **Exported API**.
 3. `docs/RFC-COVERAGE.md` has no stray `planned` or `in progress` row intended
    for this release. Deferred rows remain explicit and justified.
 4. CI passes for both modules on Go 1.24 (the `go.mod` floor) and 1.26 (the current release),
@@ -68,8 +66,8 @@ Run this checklist on the exact candidate commit:
    `docs/API-STABILITY.md` §10.
    For a server release, review the full exported surface with `api-guardian`
    and compare it with the latest `smtpserver/v*` baseline when one exists. CI
-   does the comparison on every pull request. A v0 incompatibility is permitted
-   only when the nested changelog labels it; from v1 on it fails the build.
+   does the comparison on every pull request, and an incompatibility fails the
+   build.
    A root release must also keep the released `smtpserver` versions working: the
    CI job `released smtpserver` tests them against the current root module.
 8. Confirm there are no unreviewed dependency additions. Root `go.sum` remains
