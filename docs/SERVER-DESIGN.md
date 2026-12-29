@@ -101,6 +101,14 @@ approved them, together with the 451 rule in point 2, later on 2026-12-26.
     parameter. A parsed form can be added to their options. Spaces at the end of
     any command are ignored (RFC 5321 §4.1.1); another space in the argument of
     `ETRN` is answered 501.
+17. **A line that is not a command is answered** (2026-12-29). The connection used
+    to end without a word. The session goes on after an empty line (500) and after
+    a control character in an argument (501). It ends after the 500 if the verb is
+    malformed, the line is too long or it lacks the CR. After the last two it is
+    not certain where the next command starts. A malformed verb such as `Host:` is
+    a sign of another protocol: a web page can make a browser send an HTTP request
+    with SMTP commands in its body, and none of them may run. After `BDAT`, the
+    rule of §7 applies as before.
 
 ### Revision 4 (2026-08-04) — what changed and why
 

@@ -63,21 +63,40 @@ func (s *commandSession) finalReset(ctx context.Context) {
 	s.lifecycle.resetIfOpen(ctx, ResetSessionEnd)
 }
 
+// handleCommandReadError answers a line that is not a command. The session goes on
+// only if it is certain where the line ended and that the peer speaks SMTP.
 func (s *commandSession) handleCommandReadError(cause error) (commandAction, bool, error) {
-	if s.lifecycle.spool == nil || !isFramedCommandSyntaxError(cause) {
-		return commandAction{}, false, nil
+	if s.lifecycle.spool != nil && isFramedCommandSyntaxError(cause) {
+		ctx, cancel := s.commandContext(s.server.timeouts.command)
+		s.lifecycle.resetIfOpen(ctx, ResetFailed)
+		cancel()
+		if err := s.state.transition(eventBDATFailed); err != nil {
+			return commandAction{}, true, err
+		}
+		return s.malformedReply(500, "Command syntax error after BDAT", false)
 	}
+	switch {
+	case errors.Is(cause, smtpwire.ErrCommandEmpty):
+		return s.malformedReply(500, "Empty command", false)
+	case errors.Is(cause, smtpwire.ErrCommandArgumentControl):
+		return s.malformedReply(501, "Control character in the argument", false)
+	case errors.Is(cause, smtpwire.ErrCommandVerbSyntax):
+		// Such as the "Host:" of an HTTP request. A web page can make a browser
+		// send one whose body contains SMTP commands, so none may be read.
+		return s.malformedReply(500, "Invalid command, closing connection", true)
+	case errors.Is(cause, smtpwire.ErrCommandLineTooLong):
+		return s.malformedReply(500, "Line too long, closing connection", true)
+	case errors.Is(cause, smtpwire.ErrCommandBareLF):
+		return s.malformedReply(500, "Line does not end with CRLF, closing connection", true)
+	}
+	return commandAction{}, false, nil
+}
 
-	ctx, cancel := s.commandContext(s.server.timeouts.command)
-	s.lifecycle.resetIfOpen(ctx, ResetFailed)
-	cancel()
-	if err := s.state.transition(eventBDATFailed); err != nil {
+func (s *commandSession) malformedReply(code int, text string, closing bool) (commandAction, bool, error) {
+	if err := s.writeReply(wireReply{code: code, enhanced: smtp.EnhancedCode{Class: 5, Subject: 5, Detail: 2}, text: text}); err != nil {
 		return commandAction{}, true, err
 	}
-	if err := s.writeReply(wireReply{code: 500, enhanced: smtp.EnhancedCode{Class: 5, Subject: 5, Detail: 2}, text: "Command syntax error after BDAT"}); err != nil {
-		return commandAction{}, true, err
-	}
-	return commandAction{synchronizationPoint: true}, true, nil
+	return commandAction{synchronizationPoint: true, closeConnection: closing}, true, nil
 }
 
 func isFramedCommandSyntaxError(err error) bool {
