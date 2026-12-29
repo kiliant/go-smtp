@@ -121,16 +121,15 @@ github.com/kiliant/go-smtp            package smtp        core types, errors (no
 
 Dependencies point downward only. `package smtp` must not import `smtpclient`,
 and must not perform I/O — it is the shared vocabulary, which is what lets the
-future server framework and the delivery layer reuse it without an API break.
+server framework and the delivery layer reuse it without an API break.
 
-The server framework is **designed and approved**: `docs/SERVER-DESIGN.md`
-(revision 4, approved 2026-08-04) adds `smtpserver` to the tree above and extends
-`internal/smtpwire` and `internal/smtpsasl` in place. **`smtpserver` code still
-waits for the v1.0 tag** — that is a milestone condition, separate from design
-approval. One consequence lands before the tag:
-[T16](docs/tasks/T16-bidirectional-vocabulary-audit.md), a bidirectional audit of
-`package smtp`, is a v1.0 exit criterion, because reshaping a type after the
-freeze is not additive.
+The server framework is the nested module `smtpserver`, with its own `go.mod`,
+version and changelog. Its approved design is `docs/SERVER-DESIGN.md` (revision
+5). `smtpserver` depends on `package smtp`; in the root module only the test
+tooling in `interop/` imports it. It extends `internal/smtpwire` and
+`internal/smtpsasl` in place, so a root change to these packages can break an
+`smtpserver` that is already released. The CI job `released smtpserver` checks
+that, because `apidiff` ignores internal packages.
 
 Two decisions in that document diverge from the sibling `go-imap` and are argued
 rather than assumed: the backend is a **struct of function fields**, which
