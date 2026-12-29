@@ -145,6 +145,21 @@ jobs:
           cache: false
       - run: .github/scripts/check-no-dependencies.sh
 
+  released-server:
+    # A root change can break an smtpserver that is already released, because it
+    # imports internal packages of the root module. See the script.
+    name: released smtpserver
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - run: .github/scripts/test-released-server.sh
+
   fuzz-smoke:
     # 60 s per target on every pull request. Sharded so the campaign is bounded
     # by one target's runtime rather than by the target count, and so it grows
@@ -211,7 +226,7 @@ jobs:
             GOFLAGS= go install \
               "golang.org/x/exp/cmd/apidiff@${APIDIFF_VERSION}")
           git diff --exit-code -- go.mod go.sum
-      - name: Compare with latest release tag
+      - name: Compare each module with its latest release tag
         id: apidiff
         continue-on-error: true
         run: .github/scripts/run-apidiff.sh apidiff-report.md
@@ -244,20 +259,15 @@ jobs:
     #
     # `always()` is still required alongside that event check: a `needs:` job
     # is skipped by default if any dependency failed, which would make this
-    # check vanish instead of reporting red. `apidiff` and `fuzz-smoke` are
-    # also conditionally skipped by their own `if:` on a pull request — that
-    # must count as pass, not failure, hence checking specifically for
-    # 'failure' and 'cancelled' rather than "everything succeeded".
+    # check vanish instead of reporting red. On a pull request every job runs,
+    # so the script accepts nothing but "success".
     name: CI required
     if: always() && github.event_name == 'pull_request'
-    needs: [test, quality, examples, supply-chain, fuzz-smoke, apidiff]
+    needs: [test, quality, examples, supply-chain, released-server, fuzz-smoke, apidiff]
     runs-on: ubuntu-24.04
     steps:
-      - name: Check all required jobs passed
-        run: |
-          if [[ "${{ contains(needs.*.result, 'failure') }}" == "true" || \
-                "${{ contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
-            echo "One or more required jobs failed:" >&2
-            echo '${{ toJSON(needs) }}' >&2
-            exit 1
-          fi
+      - uses: actions/checkout@v7
+      - name: Check that all required jobs succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: .github/scripts/check-required-jobs.sh "$NEEDS"

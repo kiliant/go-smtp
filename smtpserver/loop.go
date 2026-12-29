@@ -104,7 +104,7 @@ func (loop *commandLoop) run(ctx context.Context) error {
 						}
 					}
 					if action.closeConnection {
-						return nil
+						return fmt.Errorf("smtpserver: read command: %w", err)
 					}
 					continue
 				}

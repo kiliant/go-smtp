@@ -40,12 +40,3 @@ func TestBDATInvalidNextCommandPoisonsTransactionAndPreservesFraming(t *testing.
 		t.Fatalf("Reset reasons = %#v, want ResetFailed then ResetCompleted", reasons)
 	}
 }
-
-func TestMalformedCommandWithoutActiveBDATKeepsConnectionFailureBehavior(t *testing.T) {
-	harness := newRawTestServer(t, ModeSMTP, newCommandTestBackend(ModeSMTP).backend(), enableTestChunking)
-	harness.wantCommand("EHLO client.example", 250)
-	writeTestCommand(t, harness.conn, "!BAD\r\n")
-	if err := harness.readUntilClose(); err == nil {
-		t.Fatal("malformed command outside BDAT received a reply instead of closing the connection")
-	}
-}

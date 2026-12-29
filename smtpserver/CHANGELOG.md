@@ -9,6 +9,14 @@ This module is versioned independently from the stable root client module.
 
 ## [Unreleased]
 
+### Fixed
+
+- A line that is not a command is answered. Before, the connection ended without a
+  reply. After an empty line (500) or a control character in an argument (501) the
+  session goes on. After a malformed command name, an overlong line or a line that
+  ends without CR, the connection is closed after the 500, because it is not safe
+  to read on.
+
 ## [0.2.0] - 2026-12-29
 
 These are the last planned breaking changes before v1.0.0, which is to follow in
