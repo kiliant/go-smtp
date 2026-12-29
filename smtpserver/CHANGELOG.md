@@ -9,7 +9,7 @@ This module is versioned independently from the stable root client module.
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-28
+## [0.2.0] - 2026-12-29
 
 These are the last planned breaking changes before v1.0.0, which is to follow in
 about four weeks if nothing else has to change. They make room for everything
