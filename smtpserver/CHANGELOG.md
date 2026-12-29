@@ -142,7 +142,10 @@ please open an issue now.
 - **The final reply to a message is sent before `Reset` is called.** Before, it
   waited for `Reset` to return. If `Reset` was slow or failed, the peer got no 250
   in time and sent a message again that the backend had already accepted.
-- `ETRN` with whitespace in its argument is answered 501.
+- Spaces at the end of a command are ignored (RFC 5321 §4.1.1). Before, `EHLO`
+  was refused with 501 because of them, and `VRFY`, `EXPN`, `HELP` and `ETRN`
+  passed them to the backend.
+- `ETRN` with a space inside its argument is answered 501.
 - `SCRAMKeys.Result.Failure` is sent only after the client has proved the
   password. Before, anyone could learn that an account was disabled.
 - The cause in `smtp.Error.Err`, and an error from `NewSession`, reach

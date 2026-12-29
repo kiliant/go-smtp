@@ -71,6 +71,31 @@ func TestFinalReplyBeforeReset(t *testing.T) {
 	}
 }
 
+// TestTrailingSpaces covers RFC 5321 section 4.1.1 for every command of a session.
+func TestTrailingSpaces(t *testing.T) {
+	server := newRawTestServer(t, ModeSMTP, backendForSession(extensionTestSession()), enableTestChunking)
+	for _, test := range []struct {
+		command string
+		code    int
+	}{
+		{"HELO client.example ", 250},
+		{"EHLO client.example  ", 250},
+		{"NOOP ", 250},
+		{"RSET ", 250},
+		{"MAIL FROM:<sender@example.test> ", 250},
+		{"RCPT TO:<recipient@example.test> ", 250},
+		{"DATA ", 354},
+		{"body\r\n.", 250},
+		{"MAIL FROM:<sender@example.test> BODY=8BITMIME ", 250},
+		{"RCPT TO:<recipient@example.test> ", 250},
+		{"BDAT 6 LAST \r\nbody", 250},
+		{"VRFY ", 501},
+		{"QUIT ", 221},
+	} {
+		server.wantCommand(test.command, test.code)
+	}
+}
+
 // TestArgumentsAsSent pins what the comments of Verify, Expand and ETRN promise.
 func TestArgumentsAsSent(t *testing.T) {
 	var got string
@@ -87,6 +112,10 @@ func TestArgumentsAsSent(t *testing.T) {
 		got = domain
 		return nil, nil
 	}
+	session.Help = func(_ context.Context, topic string, _ *HelpOptions) (*HelpResult, error) {
+		got = topic
+		return nil, nil
+	}
 	server := newRawTestServer(t, ModeSMTP, backendForSession(session), nil)
 	server.wantCommand("EHLO client.example", 250)
 	for _, test := range []struct {
@@ -101,6 +130,11 @@ func TestArgumentsAsSent(t *testing.T) {
 		{"ETRN", "@example.test", 250, "@example.test"},
 		{"ETRN", "#queue", 250, "#queue"},
 		{"ETRN", "a.example b.example", 501, ""},
+		{"ETRN", "example.test  ", 250, "example.test"},
+		{"VRFY", "Jane Doe ", 252, "Jane Doe"},
+		{"VRFY", "<user@example.test> SMTPUTF8 ", 252, "<user@example.test>"},
+		{"EXPN", "<list@example.test> SMTPUTF8", 252, "<list@example.test>"},
+		{"HELP", "topic ", 214, "topic"},
 	} {
 		got = ""
 		server.wantCommand(test.command+" "+test.argument, test.code)

@@ -97,8 +97,10 @@ approved them, together with the 451 rule in point 2, later on 2026-12-26.
     only buffered until `Reset` returned, so a slow or failing `Reset` held back
     or lost a 250, and the peer sent an accepted message again.
 16. **`Verify`, `Expand` and `ETRN` receive their argument as sent**, including the
-    `@` or `#` of RFC 1985. A parsed form can be added to their options. `ETRN`
-    with whitespace in its argument is answered 501.
+    `@` or `#` of RFC 1985, but without trailing spaces and without an `SMTPUTF8`
+    parameter. A parsed form can be added to their options. Spaces at the end of
+    any command are ignored (RFC 5321 §4.1.1); another space in the argument of
+    `ETRN` is answered 501.
 
 ### Revision 4 (2026-08-04) — what changed and why
 

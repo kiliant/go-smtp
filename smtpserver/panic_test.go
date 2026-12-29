@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"io"
 	"net"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,9 @@ func TestPanicEndsOnlyItsConnection(t *testing.T) {
 			s.Reset = func(context.Context, ResetReason, *ResetOptions) { panic("in Reset") }
 			s.Close = func(context.Context, *CloseOptions) { panic("in Close") }
 		}, []string{"in Reset", "in Close"}, false},
+		{"Goexit in the final Reset", []string{"EHLO client.example", "MAIL FROM:<sender@example.test>"}, "", func(_ *Backend, s *Session, _ *ServerOptions) {
+			s.Reset = func(context.Context, ResetReason, *ResetOptions) { runtime.Goexit() }
+		}, nil, true},
 		{"Help, then Close", []string{"EHLO client.example"}, "HELP", func(_ *Backend, s *Session, _ *ServerOptions) {
 			s.Help = func(context.Context, string, *HelpOptions) (*HelpResult, error) { panic("in Help") }
 			s.Close = func(context.Context, *CloseOptions) { panic("in Close") }

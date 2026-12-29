@@ -51,9 +51,9 @@ func (s *commandSession) commandContext(timeout time.Duration) (context.Context,
 func (s *commandSession) close() {
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), s.server.timeouts.command)
 	defer cancel()
+	defer func() { _ = s.state.transition(eventClose) }()
+	defer s.lifecycle.close(cleanupCtx) // even if Reset ends the goroutine
 	s.finalReset(cleanupCtx)
-	s.lifecycle.close(cleanupCtx)
-	_ = s.state.transition(eventClose)
 }
 
 // finalReset ends an open transaction. A panic in it must neither prevent
@@ -89,6 +89,8 @@ func isFramedCommandSyntaxError(err error) bool {
 func (s *commandSession) execute(ctx context.Context, command smtpwire.Command, _ *smtpwire.LineReader, _ *bufio.Writer) (commandAction, error) {
 	verb := strings.ToUpper(command.Verb)
 	s.traceCommand(verb, command.Argument)
+	// RFC 5321 section 4.1.1: receivers should tolerate trailing white space.
+	command.Argument = strings.TrimRight(command.Argument, " ")
 	if verb == "MAIL" {
 		s.mailAttempts++
 		if s.mailAttempts > s.maxTransactions {
