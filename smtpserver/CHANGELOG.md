@@ -141,7 +141,8 @@ please open an issue now.
 - A panic is reported to `ErrorLog` with its stack. Before, the stack was missing.
 - **The final reply to a message is sent before `Reset` is called.** Before, it
   waited for `Reset` to return. If `Reset` was slow or failed, the peer got no 250
-  in time and sent a message again that the backend had already accepted.
+  in time and sent a message again that the backend had already accepted. A test
+  that checks what `Reset` did must send another command first, such as `NOOP`.
 - Spaces at the end of a command are ignored (RFC 5321 §4.1.1). Before, `EHLO`
   was refused with 501 because of them, and `VRFY`, `EXPN`, `HELP` and `ETRN`
   passed them to the backend.
